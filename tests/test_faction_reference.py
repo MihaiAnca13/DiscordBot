@@ -37,7 +37,7 @@ def test_shared_references_include_wave2_only_when_community_factions_are_enable
     standard = dict((board, text) for text, board in faction_references(False))
     all_references = dict((board, text) for text, board in faction_references(True))
     assert standard.items() <= all_references.items()
-    for board in ("cog", "midas", "horde", "vorlons", "hegemony"):
+    for board in ("cog", "midas", "horde", "vorlons", "hegemony", "dread", "spiral"):
         board_file = f"{board}_board.png"
         assert board_file not in standard
         assert "- Starting sector planets: " in all_references[board_file]
