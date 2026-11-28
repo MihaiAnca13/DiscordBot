@@ -114,7 +114,6 @@ hypothetical faction. The fields in use:
 | `reputation_only_slots` | `PlayerHelper.is_reputation_only_slot` | reputation-track indices with no ambassador slot; must name exactly the `rep` entries of `reputation_track` |
 | `<ship>_parts` | setup, `DrawHelper.player_area` | one entry per printed slot in the standard slot order (see Drawing), `empty` where nothing is printed |
 | `blueprint_slots` | `DrawHelper.draw_blueprint_slots` | per ship, one `[column, half-row]` cell per parts entry when the printed slot shape is not the standard one |
-| `empty_slot_marker` | `DrawHelper.player_area` | ships whose empty slots show the board's printed reminder, from `factions/<art>_empty_slot.png` |
 | `portrait_image` | `DrawHelper.faction_portrait` | use `factionImages/<art>_image.png` instead of the standard board crop |
 | `abilities` | `FactionData.has(player, "...")` | named abilities the implementation is guarded by |
 | `vp_per_*` | `DrawHelper.get_public_points` | end-of-game points per owned tile, artifact tile, shrine, orbital population, Ancient ship, centre |

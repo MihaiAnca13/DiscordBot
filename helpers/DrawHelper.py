@@ -1502,13 +1502,6 @@ class DrawHelper:
                                         "x": slot_x, "y": slot_y,
                                         "width": square_size, "height": square_size + 8})
                 if part == "empty" and not is_phase_module:
-                    # a board can print a reminder in an empty slot (the Dread Armada's lost power)
-                    if shipType in FactionData.BY_NAME.get(player["name"], {}).get("empty_slot_marker", []):
-                        marker = self.use_resized_image(
-                            f"images/resources/components/factions/{FactionData.artwork_name(player['name'])}_empty_slot.png",
-                            (square_size, square_size + 8))
-                        # blend, don't paste: a masked paste copies the glyph's alpha into the slot
-                        context.alpha_composite(marker.convert("RGBA"), (slot_x, slot_y))
                     continue
                 part_details = part_data.get(part)
                 partName = part_details["name"].lower().replace(" ", "_") if part_details else part
@@ -1528,7 +1521,8 @@ class DrawHelper:
                                   mask=part_image)
                     muon_count += 1
                     continue
-                context.paste(part_image, (slot_x, slot_y), mask=part_image)
+                # blend, don't paste: a masked paste copies an overlay part's alpha into the slot
+                context.alpha_composite(part_image.convert("RGBA"), (slot_x, slot_y))
         referenceX = 2220
         sizeOfSquare = 137
         if player.get("interceptor_parts"):
