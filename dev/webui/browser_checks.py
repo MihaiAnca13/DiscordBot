@@ -70,6 +70,20 @@ def main():
         one.locator("#zoom-fit").click()
         check("fit restores the whole map", abs(one.evaluate("state.zoom") - zoom_before) < 0.01)
 
+        one.locator("#zoom-full").click()
+        one.wait_for_function("document.fullscreenElement "
+                              "|| document.querySelector('.board-card.board-fullscreen')")
+        one.wait_for_timeout(300)
+        full_height = one.locator("#board-viewport").bounding_box()["height"]
+        check("full screen grows the map", full_height > 700, f"{full_height:.0f}px")
+        one.screenshot(path=str(ARTIFACTS / "check-fullscreen.png"))
+        one.locator("#zoom-full").click()
+        one.wait_for_function("!document.fullscreenElement "
+                              "&& !document.querySelector('.board-card.board-fullscreen')")
+        one.wait_for_timeout(300)
+        check("leaving full screen restores the card",
+              one.locator("#board-viewport").bounding_box()["height"] < 700)
+
         one.locator("#market-toggle").click()
         one.wait_for_timeout(300)
         check("the market can collapse", one.locator("#market-content.collapsed").count() == 1)

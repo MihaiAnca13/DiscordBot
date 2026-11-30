@@ -444,6 +444,44 @@ function bindBoardPan() {
   document.getElementById('zoom-in').addEventListener('click', () => zoomAt(1.25));
   document.getElementById('zoom-out').addEventListener('click', () => zoomAt(1 / 1.25));
   document.getElementById('zoom-fit').addEventListener('click', fitBoard);
+
+  // iOS has no element full screen, so the card falls back to a fixed overlay.
+  const boardCard = el.viewport.closest('.board-card');
+  const fullButton = document.getElementById('zoom-full');
+  const markFull = (on) => {
+    fullButton.textContent = on ? '⤡' : '⛶';
+    fullButton.title = on ? 'Exit full screen' : 'Full screen';
+    fullButton.setAttribute('aria-label', fullButton.title);
+    fullButton.setAttribute('aria-pressed', String(on));
+  };
+  const fakeFull = () => {
+    boardCard.classList.add('board-fullscreen');
+    markFull(true);
+    fitBoard();
+  };
+  const leaveFakeFull = () => {
+    boardCard.classList.remove('board-fullscreen');
+    markFull(false);
+    fitBoard();
+  };
+  fullButton.addEventListener('click', async () => {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    if (boardCard.classList.contains('board-fullscreen')) return leaveFakeFull();
+    if (!boardCard.requestFullscreen) return fakeFull();
+    try {
+      await boardCard.requestFullscreen();
+    } catch {
+      fakeFull();
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const on = document.fullscreenElement === boardCard;
+    markFull(on);
+    if (on) requestAnimationFrame(fitBoard);
+  });
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && boardCard.classList.contains('board-fullscreen')) leaveFakeFull();
+  });
 }
 
 const PIECE_COLORS = {
