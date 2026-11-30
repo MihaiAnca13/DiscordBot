@@ -84,6 +84,7 @@ const state = {
   gameId: null,
   isDevMode: false,
   collapsedBoards: new Set(),
+  marketBeforeResearch: null,
   seat: '',
   view: null,
   catalog: { techs: {}, parts: {} },
@@ -94,6 +95,9 @@ const state = {
   panX: 0,
   panY: 0,
   fitPending: true,
+  fitted: false,
+  pinching: false,
+  gestureUntil: 0,
   rendering: false,
   lastKey: null,
   history: [],
@@ -110,6 +114,8 @@ const state = {
 };
 
 // ------------------------------------------------------------------ helpers
+const coarsePointer = window.matchMedia('(pointer: coarse)');
+const phoneScreen = window.matchMedia('(max-width: 700px)');
 const escapeHtml = (text) => (text || '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   .replaceAll('"', '&quot;');
@@ -158,6 +164,13 @@ function showToast(text, bad = false) {
 function closeDialog(id) {
   const dialog = document.getElementById(id);
   if (dialog && dialog.open) dialog.close();
+}
+
+function openZoom(src, alt = '', wide = false) {
+  el.zoomImage.src = src;
+  el.zoomImage.alt = alt;
+  el.zoomImage.classList.toggle('wide', wide);
+  el.zoomDialog.showModal();
 }
 
 // --------------------------------------------------------------- button map
@@ -290,12 +303,12 @@ function objectAction(customId) {
   return null;
 }
 
-const DISCOVERY_RE = /_(usedDiscForAbility|selectDiscTile)_([a-z0-9]+)_(\d{3})/;
+const DISCOVERY_RE = /_(usedDiscForAbility|selectDiscTile)_([a-z0-9]+)(?:_([a-z0-9]+))?_(\d{3})/;
 
 function discoveryChoice(customId) {
   const match = customId.match(DISCOVERY_RE);
   if (!match) return null;
-  return { action: match[1], disc: match[2], tile: match[3] };
+  return { action: match[1], disc: match[2], tile: match[4] };
 }
 
 
@@ -308,15 +321,18 @@ function fitBoard() {
   state.zoom = Math.max(0.05, zoom);
   state.panX = (box.width - meta.width * state.zoom) / 2;
   state.panY = (box.height - meta.height * state.zoom) / 2;
+  state.fitted = true;
   applyTransform();
 }
 
 function applyTransform() {
   el.stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
   el.stage.style.setProperty('--inv', String(1 / state.zoom));
-  // Labels and hit rings keep a usable screen size when the whole map is fitted.
-  el.stage.style.setProperty('--ui', String(Math.min(3, 1 / state.zoom)));
-  el.stage.style.setProperty('--ui-piece', String(Math.min(1.8, 1 / state.zoom)));
+  // Labels and hit rings keep a usable screen size when the whole map is fitted;
+  // touch screens need larger pieces because they cannot hover for a tooltip.
+  const coarse = coarsePointer.matches;
+  el.stage.style.setProperty('--ui', String(Math.min(coarse ? 3.4 : 3, 1 / state.zoom)));
+  el.stage.style.setProperty('--ui-piece', String(Math.min(coarse ? 2.2 : 1.8, 1 / state.zoom)));
 }
 
 function zoomAt(factor, clientX, clientY) {
@@ -328,28 +344,94 @@ function zoomAt(factor, clientX, clientY) {
   state.panX = x - (x - state.panX) * ratio;
   state.panY = y - (y - state.panY) * ratio;
   state.zoom = next;
+  state.fitted = false;
   applyTransform();
 }
 
 function bindBoardPan() {
   let panning = null;
+  let pinch = null;
+  const pointers = new Map();
+  const interactive = (target) => target.closest('.drag-token') || target.closest('.hotspot')
+    || target.closest('.piece') || target.closest('.move-count')
+    || target.closest('.tile-preview') || target.closest('.map-preview-tools');
+
+  // Capture phase: a second finger may land on a game object, and the object's own
+  // pointerdown stops bubbling. Pinch still needs to see both fingers.
   el.viewport.addEventListener('pointerdown', (event) => {
-    if (event.target.closest('.drag-token') || event.target.closest('.hotspot')
-        || event.target.closest('.piece') || event.target.closest('.move-count')
-        || event.target.closest('.tile-preview')) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 2) {
+      const [first, second] = [...pointers.values()];
+      pinch = {
+        distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+        midX: (first.x + second.x) / 2,
+        midY: (first.y + second.y) / 2,
+        zoom: state.zoom, panX: state.panX, panY: state.panY, moved: false,
+      };
+      panning = null;
+      state.pinching = true;
+      el.viewport.classList.add('grabbing');
+      return;
+    }
+    if (pointers.size > 2 || pinch || interactive(event.target)) return;
     panning = { x: event.clientX, y: event.clientY, panX: state.panX, panY: state.panY };
     el.viewport.classList.add('grabbing');
     el.viewport.setPointerCapture(event.pointerId);
-  });
+  }, { capture: true });
+
   el.viewport.addEventListener('pointermove', (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinch) {
+      const [first, second] = [...pointers.values()];
+      if (!first || !second) return;
+      const distance = Math.hypot(first.x - second.x, first.y - second.y);
+      const midX = (first.x + second.x) / 2;
+      const midY = (first.y + second.y) / 2;
+      pinch.moved = pinch.moved
+        || Math.abs(distance - pinch.distance) > 4
+        || Math.hypot(midX - pinch.midX, midY - pinch.midY) > 6;
+      const box = el.viewport.getBoundingClientRect();
+      const next = Math.min(3, Math.max(0.05, pinch.zoom * distance / pinch.distance));
+      const ratio = next / pinch.zoom;
+      const anchorX = pinch.midX - box.left;
+      const anchorY = pinch.midY - box.top;
+      // Keep the content under the initial midpoint and follow the fingers.
+      state.panX = anchorX - (anchorX - pinch.panX) * ratio + midX - pinch.midX;
+      state.panY = anchorY - (anchorY - pinch.panY) * ratio + midY - pinch.midY;
+      state.zoom = next;
+      state.fitted = false;
+      applyTransform();
+      return;
+    }
     if (!panning) return;
     state.panX = panning.panX + event.clientX - panning.x;
     state.panY = panning.panY + event.clientY - panning.y;
+    state.fitted = false;
     applyTransform();
   });
-  const end = () => { panning = null; el.viewport.classList.remove('grabbing'); };
+
+  const end = (event) => {
+    if (pointers.has(event.pointerId)) pointers.delete(event.pointerId);
+    if (pinch && pointers.size < 2) {
+      // The click that follows a pinch must not also pick a board object.
+      if (pinch.moved) state.gestureUntil = performance.now() + 400;
+      pinch = null;
+      state.pinching = false;
+    }
+    if (!pointers.size) {
+      panning = null;
+      el.viewport.classList.remove('grabbing');
+    }
+  };
   el.viewport.addEventListener('pointerup', end);
   el.viewport.addEventListener('pointercancel', end);
+  el.viewport.addEventListener('click', (event) => {
+    if (performance.now() < state.gestureUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, { capture: true });
   let lastWheelTime = -Infinity;
   let isMapScroll = false;
   document.addEventListener('wheel', (event) => {
@@ -366,6 +448,44 @@ function bindBoardPan() {
   document.getElementById('zoom-in').addEventListener('click', () => zoomAt(1.25));
   document.getElementById('zoom-out').addEventListener('click', () => zoomAt(1 / 1.25));
   document.getElementById('zoom-fit').addEventListener('click', fitBoard);
+
+  // iOS has no element full screen, so the card falls back to a fixed overlay.
+  const boardCard = el.viewport.closest('.board-card');
+  const fullButton = document.getElementById('zoom-full');
+  const markFull = (on) => {
+    fullButton.textContent = on ? '⤡' : '⛶';
+    fullButton.title = on ? 'Exit full screen' : 'Full screen';
+    fullButton.setAttribute('aria-label', fullButton.title);
+    fullButton.setAttribute('aria-pressed', String(on));
+  };
+  const fakeFull = () => {
+    boardCard.classList.add('board-fullscreen');
+    markFull(true);
+    fitBoard();
+  };
+  const leaveFakeFull = () => {
+    boardCard.classList.remove('board-fullscreen');
+    markFull(false);
+    fitBoard();
+  };
+  fullButton.addEventListener('click', async () => {
+    if (document.fullscreenElement) return document.exitFullscreen();
+    if (boardCard.classList.contains('board-fullscreen')) return leaveFakeFull();
+    if (!boardCard.requestFullscreen) return fakeFull();
+    try {
+      await boardCard.requestFullscreen();
+    } catch {
+      fakeFull();
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const on = document.fullscreenElement === boardCard;
+    markFull(on);
+    if (on) requestAnimationFrame(fitBoard);
+  });
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && boardCard.classList.contains('board-fullscreen')) leaveFakeFull();
+  });
 }
 
 const PIECE_COLORS = {
@@ -419,9 +539,9 @@ function pressNode(node, action, ship = null) {
   node.dataset.position = action.tile || '';
   node.dataset.customId = action.button.custom_id;
   node.dataset.messageId = action.message.id;
-  const select = async () => {
+  const select = async (advance = false) => {
     await press(action.message.id, action.button.custom_id, node);
-    if (action.kind === 'move-from' && ship) {
+    if (advance && action.kind === 'move-from' && ship) {
       const next = spatialActions(state.view).find((entry) =>
         entry.kind === 'move-ship' && entry.tile === action.tile && entry.ship === ship);
       if (next) await press(next.message.id, next.button.custom_id, null);
@@ -430,12 +550,15 @@ function pressNode(node, action, ship = null) {
   let dragged = false;
   if (['move-from', 'move-ship'].includes(action.kind)) {
     node.addEventListener('pointerdown', (event) => {
-      const start = { x: event.clientX, y: event.clientY };
+      const start = { x: event.clientX, y: event.clientY, type: event.pointerType };
       dragged = false;
       window.addEventListener('pointerup', async (end) => {
-        dragged = Math.hypot(end.clientX - start.x, end.clientY - start.y) > 5;
+        if (state.pinching || performance.now() < state.gestureUntil) return;
+        const threshold = start.type === 'touch' ? 10 : 5;
+        dragged = Math.hypot(end.clientX - start.x, end.clientY - start.y) > threshold;
         if (!dragged) return;
-        await select();
+        // A drag picks the ship type for the player so one gesture reaches a destination.
+        await select(true);
         const destination = hotspotAt(end.clientX, end.clientY, '.hotspot.move-dest');
         if (destination) await press(Number(destination.dataset.messageId), destination.dataset.customId, destination);
       }, { once: true });
@@ -753,6 +876,7 @@ function bindDragToken(token, destinations) {
   let start = null;
   token.addEventListener('pointerdown', (event) => {
     event.stopPropagation();
+    if (state.pinching) return;
     start = { x: event.clientX, y: event.clientY, left: token.offsetLeft, top: token.offsetTop,
               moved: false };
     token.setPointerCapture(event.pointerId);
@@ -770,12 +894,13 @@ function bindDragToken(token, destinations) {
   });
   token.addEventListener('pointerup', (event) => {
     if (!start) return;
+    const blocked = state.pinching || performance.now() < state.gestureUntil;
     const target = hotspotAt(event.clientX, event.clientY, '.hotspot.move-dest');
     token.style.left = `${start.left}px`;
     token.style.top = `${start.top}px`;
     document.querySelectorAll('.hotspot.drop-target').forEach((node) => node.classList.remove('drop-target'));
     start = null;
-    if (target) {
+    if (target && !blocked) {
       press(Number(target.dataset.messageId), target.dataset.customId, target);
     }
   });
@@ -847,13 +972,10 @@ function panelImage(view, panel, seat, label) {
   image.loading = 'lazy';
   image.src = apiUrl(`/api/games/${encodeURIComponent(view.game.id)}/${panel}.webp`)
     + `?v=${encodeURIComponent(view.version)}&seat=${encodeURIComponent(seat || '')}`;
-  image.title = ['ai', 'species', 'player'].includes(panel) ? label : 'Click to enlarge';
-  if (panel === 'player') image.style.cursor = 'default';
-  if (!['ai', 'species', 'player'].includes(panel)) image.addEventListener('click', () => {
+  image.title = 'Click to enlarge';
+  image.addEventListener('click', () => {
     if (panel === 'market' && image.closest('.researching')) return;
-    el.zoomImage.src = image.src;
-    el.zoomImage.alt = label;
-    el.zoomDialog.showModal();
+    openZoom(image.src, label, panel === 'player');
   });
   return image;
 }
@@ -894,11 +1016,22 @@ function renderMarket(view) {
   const wasChoosing = card.classList.contains('researching');
   card.classList.toggle('researching', choosing);
   if (choosing) {
-    if (!wasChoosing) document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+    if (!wasChoosing) {
+      state.marketBeforeResearch =
+        document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
+      document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+    }
     document.getElementById('market-toggle').setAttribute('aria-expanded', 'true');
     document.getElementById('market-content').classList.remove('collapsed');
     document.getElementById('market-content').inert = false;
   } else {
+    if (wasChoosing && state.marketBeforeResearch === false) {
+      // Research expanded the market; put it back when the choices finish.
+      document.getElementById('market-toggle').setAttribute('aria-expanded', 'false');
+      document.getElementById('market-content').classList.add('collapsed');
+      document.getElementById('market-content').inert = true;
+    }
+    state.marketBeforeResearch = null;
     const expanded = document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
     const wide = expanded && !(view.battles || []).length;
     card.classList.toggle('expanded-market', wide);
@@ -916,7 +1049,9 @@ function renderMarket(view) {
   }
   stage.appendChild(image);
   el.market.replaceChildren(stage);
-  el.marketNote.textContent = choosing ? 'Choose a highlighted technology' : 'Click to enlarge';
+  el.marketNote.textContent = choosing ? 'Choose a highlighted technology'
+    : (phoneScreen.matches
+      ? 'Swipe sideways · tap to enlarge' : 'Click to enlarge');
   if (!choosing) return;
   api.marketLayout(view.game.id).then((layout) => {
     if (!stage.isConnected) return;
@@ -936,6 +1071,7 @@ function renderMarket(view) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'market-target';
+      button.dataset.tech = region.tech;
       button.style.left = `${100 * region.x / layout.width}%`;
       button.style.top = `${100 * region.y / layout.height}%`;
       button.style.width = `${100 * width / layout.width}%`;
@@ -1005,7 +1141,14 @@ function renderPlayers(view) {
       renderFaction();
       el.factionDialog.showModal();
     });
-    header.append(head, reference);
+    header.append(head);
+    if (player.upkeep_state) {
+      const upkeep = document.createElement('span');
+      upkeep.className = `badge upkeep-${player.upkeep_state}`;
+      upkeep.textContent = player.upkeep_state === 'ready' ? 'ready for upkeep' : 'waiting for upkeep';
+      header.appendChild(upkeep);
+    }
+    header.append(reference);
     article.append(header, content);
     if (player.color) {
       body.appendChild(panelImage(view, 'player', player.id, `${player.name} — player board`));
@@ -1269,7 +1412,7 @@ function previewPanel(entries, message) {
   return wrap;
 }
 
-function promptCard(message, index) {
+function promptCard(message, index, populationOffer) {
   const card = document.createElement('section');
   card.className = `prompt${message.private ? ' private' : ''}${isCombat(message) ? ' combat' : ''}${index > 0 ? ' older' : ''}`;
   card.dataset.messageId = message.id;
@@ -1295,7 +1438,7 @@ function promptCard(message, index) {
   const previewing = (message.buttons || [])
     .some((button) => objectAction(button.custom_id || '')?.kind === 'explore-place');
   const discovering = (message.buttons || []).some((button) =>
-    discoveryChoice(button.custom_id || '') || /_keepDiscForPoints$/.test(button.custom_id || ''));
+    discoveryChoice(button.custom_id || '') || /_keepDiscForPoints(_|$)/.test(button.custom_id || ''));
   const researching = (message.buttons || []).some((button) =>
     techButton(button.custom_id || '') || freeTechChoice(button.custom_id || ''));
   if (!previewing && !discovering && !researching) {
@@ -1365,7 +1508,7 @@ function promptCard(message, index) {
 
   const discoveries = buttons.map((button) => ({ button, ...(discoveryChoice(button.custom_id || '') || {}) }))
     .filter((entry) => entry.action);
-  const keep = buttons.find((button) => /_keepDiscForPoints$/.test(button.custom_id || ''));
+  const keep = buttons.find((button) => /_keepDiscForPoints(_|$)/.test(button.custom_id || ''));
   if (discoveries.length || keep) {
     discoveries.forEach((entry) => handled.add(entry.button.custom_id));
     if (keep) handled.add(keep.custom_id);
@@ -1389,7 +1532,11 @@ function promptCard(message, index) {
   });
   if (boardSpatial.length) body.appendChild(boardPromptHint(boardSpatial, message));
 
-  body.appendChild(genericChoices(buttons.filter((button) => !handled.has(button.custom_id)), message));
+  const choices = genericChoices(buttons.filter((button) => !handled.has(button.custom_id)), message);
+  if (populationOffer && !buttons.some(isPopulationButton)) {
+    choices.append(...genericChoices(populationOffer.buttons, populationOffer).children);
+  }
+  body.appendChild(choices);
   card.appendChild(body);
   return card;
 }
@@ -1436,7 +1583,7 @@ function waitingCard(view) {
     return card;
   }
   card.innerHTML = `<b>${names.length ? `${escapeHtml(names.join(', '))} ${names.length === 1 ? 'is' : 'are'}` : 'Nobody is'} acting.</b>
-    <div class="row">New prompts appear here; finished actions move to History.</div>`;
+    <div class="row">Your choices appear here when you can act.</div>`;
   return card;
 }
 
@@ -1452,6 +1599,25 @@ const NAV_BUTTONS = /(^|_)(finishAction|restartTurn|deleteMsg|showGame|showReput
 function isChoicePrompt(message) {
   const buttons = message.buttons || [];
   return buttons.some((button) => button.custom_id && !NAV_BUTTONS.test(button.custom_id));
+}
+
+function isPopulationButton(button) {
+  return /(^|_)startPopDrop$/.test(button.custom_id || '');
+}
+
+function latestActionCard(message) {
+  const card = document.createElement('section');
+  card.className = 'prompt latest-action';
+  const heading = document.createElement('h2');
+  heading.className = 'prompt-head';
+  heading.textContent = 'Latest action';
+  card.appendChild(heading);
+  const body = document.createElement('div');
+  body.className = 'prompt-body';
+  if (message.moves) body.classList.add('latest-moves');
+  body.append(...(message.moves || [message]).map(messageContent));
+  card.appendChild(body);
+  return card;
 }
 
 function battlePanel(battle, messages, view) {
@@ -1507,11 +1673,7 @@ function battlePanel(battle, messages, view) {
       zoom.setAttribute('aria-label', 'Enlarge combat image');
       image.replaceWith(zoom);
       zoom.appendChild(image);
-      zoom.addEventListener('click', () => {
-        el.zoomImage.src = image.src;
-        el.zoomImage.alt = image.alt;
-        el.zoomDialog.showModal();
-      });
+      zoom.addEventListener('click', () => openZoom(image.src, image.alt));
     });
     chat.appendChild(event);
   }
@@ -1528,10 +1690,6 @@ function renderDock(view) {
   const battle = selectedBattle(view);
   const visibleBattles = battle ? [battle] : [];
   const pending = [...(view.pending || [])];
-  if (!pending.length && !(view.battles || []).length) {
-    el.dock.replaceChildren(waitingCard(view));
-    return;
-  }
   // The engine sometimes offers the same menu twice (a second research pick, for
   // example). Keep the newest copy; the other is still in the feed if it becomes live.
   const seen = new Map();
@@ -1555,9 +1713,12 @@ function renderDock(view) {
     const panel = battlePanel(battle, rooms.get(battle.room) || [], view);
     dockContent.appendChild(panel);
   }
-  const table = unique.filter((message) => !isCombat(message));
-  const primary = table.filter(isChoicePrompt).sort((a, b) => b.id - a.id);
-  const secondary = table.filter((message) => !isChoicePrompt(message)).sort((a, b) => b.id - a.id);
+  const table = unique.filter((message) => !isCombat(message)).sort((a, b) => b.id - a.id);
+  const populationOffers = table.filter((message) =>
+    message.buttons.length === 1 && isPopulationButton(message.buttons[0]));
+  const actions = table.filter((message) => !populationOffers.includes(message));
+  const primary = actions.filter(isChoicePrompt);
+  const secondary = actions.filter((message) => !isChoicePrompt(message));
   if (!battle) {
     if ((view.battles || []).length) {
       const notice = document.createElement('section');
@@ -1567,8 +1728,12 @@ function renderDock(view) {
       notice.append(heading, document.getElementById('battle-index'));
       dockContent.appendChild(notice);
     }
-    [...primary, ...secondary].forEach((message, index) => dockContent.appendChild(promptCard(message, index)));
+    const populationOffer = primary.length ? populationOffers[0] : null;
+    const prompts = [...primary, ...(populationOffer ? [] : populationOffers), ...secondary];
+    prompts.forEach((message, index) =>
+      dockContent.appendChild(promptCard(message, index, index === 0 ? populationOffer : null)));
     if (!dockContent.childNodes.length) dockContent.appendChild(waitingCard(view));
+    if (view.latest_action) dockContent.appendChild(latestActionCard(view.latest_action));
   }
   el.dock.replaceChildren(dockContent);
   for (const battle of visibleBattles) {
@@ -1604,21 +1769,24 @@ function historyItem(message) {
     ${message.deleted || (message.buttons && message.buttons.length === 0 && message.content) ? '<span class="used">resolved</span>' : ''}
     ${message.for_you === false ? '<span>another seat</span>' : ''}`;
   wrap.appendChild(meta);
-  if (message.content) {
-    const body = document.createElement('div');
-    body.className = 'history-content';
-    body.innerHTML = bodyHtml(message.content);
-    wrap.appendChild(body);
-  }
+  const body = messageContent(message);
+  if (body.childNodes.length) wrap.appendChild(body);
+  return wrap;
+}
+
+function messageContent(message) {
+  const body = document.createElement('div');
+  body.className = 'history-content';
+  if (message.content) body.innerHTML = bodyHtml(message.content);
   for (const attachment of message.attachments || []) {
     const image = document.createElement('img');
     image.className = 'attachment';
     image.src = assetUrl(attachment.url);
     image.alt = attachment.name || '';
     image.loading = 'lazy';
-    wrap.appendChild(image);
+    body.appendChild(image);
   }
-  return wrap;
+  return body;
 }
 
 async function loadHistory(reset = false) {
@@ -1678,10 +1846,7 @@ function renderFaction() {
     ${faction.image ? `<img id="faction-image" class="rendered-panel" src="${assetUrl(faction.image)}" alt="${escapeHtml(faction.name)} board" title="Click to enlarge">` : ''}`;
   const image = document.getElementById('faction-image');
   if (image) {
-    image.addEventListener('click', () => {
-      el.zoomImage.src = image.src;
-      el.zoomDialog.showModal();
-    });
+    image.addEventListener('click', () => openZoom(image.src, image.alt));
   }
 }
 
@@ -1704,6 +1869,7 @@ async function followActiveSeat(view) {
 async function press(messageId, customId, node) {
   if (!customId || state.rendering) return;
   state.rendering = true;
+  document.body.classList.add('resolving');
   if (node) node.disabled = true;
   showToast('Resolving…');
   try {
@@ -1722,6 +1888,7 @@ async function press(messageId, customId, node) {
     showToast(`press failed: ${error}`, true);
   } finally {
     state.rendering = false;
+    document.body.classList.remove('resolving');
     if (node && node.isConnected) node.disabled = false;
   }
 }
@@ -1734,7 +1901,8 @@ function renderSeats(view) {
   const wanted = [...(view.authenticated ? [] : [['', 'Spectator']]), ...options.map((player) => [player.id,
     `${player.name}${player.color ? ` (${player.color})` : ''}`])];
   const current = viewedSeat(view);
-  const key = options.map((player) => player.id).join(',');
+  const key = [view.game.id, ...options.map((player) =>
+    `${player.id}:${player.name}:${player.color || ''}`)].join(',');
   if (el.seat.dataset.for === key) {
     if (el.seat.value !== current) el.seat.value = current;
     return;
@@ -1759,6 +1927,7 @@ function viewSignature(view) {
     seat: view.seat,
     version: view.version,
     pending: view.pending,
+    latestAction: view.latest_action,
     battles: view.battles,
     game: view.game,
     you: view.you,
@@ -1780,9 +1949,15 @@ function render(view, force = false) {
     const player = (view.game.players || []).find((row) => row.color === color);
     return player ? player.name : color;
   });
+  const upkeepWaiting = (view.game.players || [])
+    .filter((player) => player.upkeep_state === 'waiting')
+    .map((player) => player.name);
+  const upkeepReady = (view.game.players || []).some((player) => player.upkeep_state === 'ready');
   el.turn.textContent = view.game.ended ? 'Game over'
     : view.game.setup ? `Faction draft: ${(view.game.players.find((p) => p.id === view.game.drafting_seat) || {}).name || 'finishing setup'}`
-    : activeNames.length ? `Active: ${activeNames.join(', ')}` : 'No active seat';
+    : activeNames.length ? `Active: ${activeNames.join(', ')}`
+    : upkeepWaiting.length ? `Waiting for upkeep: ${upkeepWaiting.join(', ')}`
+    : upkeepReady ? 'All ready for upkeep' : 'No active seat';
   el.turn.classList.toggle('pass', !activeNames.length);
   const order = document.getElementById('turn-order');
   order.classList.toggle('hidden', view.game.setup || !active.length);
@@ -1794,8 +1969,12 @@ function render(view, force = false) {
   renderSeats(view);
   el.mirror.checked = !!view.mirror_to_discord;
   el.boardHint.textContent = view.seat
-    ? `Drag to pan · scroll to zoom · highlighted worlds are choices`
-    : 'Drag to pan · scroll to zoom';
+    ? (coarsePointer.matches
+      ? 'Drag to pan · pinch to zoom · tap a highlighted world'
+      : 'Drag to pan · scroll to zoom · highlighted worlds are choices')
+    : (coarsePointer.matches
+      ? 'Drag to pan · pinch to zoom'
+      : 'Drag to pan · scroll to zoom');
 
   const table = document.querySelector('.table');
   const inCombat = (view.battles || []).length > 0;
@@ -1900,9 +2079,6 @@ function bind() {
         body.textContent = 'No minor species remaining.';
       } else {
         const image = panelImage(state.view, panel, '', button.textContent);
-        if (['ai', 'species'].includes(panel)) {
-          image.style.cursor = 'default';
-        }
         body.replaceChildren(image);
       }
       document.getElementById('reference-dialog').showModal();
@@ -1967,6 +2143,11 @@ function bind() {
     await loadHistory(true);
   });
   el.historyMore.addEventListener('click', () => loadHistory(false));
+  el.historyList.addEventListener('click', (event) => {
+    const image = event.target.closest('img.attachment');
+    if (!image) return;
+    openZoom(image.src, image.alt);
+  });
   el.historyRoom.addEventListener('change', () => {
     state.historyRoom = el.historyRoom.value;
     renderHistory();
@@ -1987,8 +2168,13 @@ function bind() {
     });
   });
 
+  let resizeTimer = null;
   window.addEventListener('resize', () => {
-    if (state.fitPending) fitBoard();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      // A rotated tablet keeps a user's zoom, but a fitted board follows the new shape.
+      if (state.fitPending || state.fitted) fitBoard();
+    }, 150);
   });
   window.addEventListener('hashchange', () => {
     if (!state.view) return;

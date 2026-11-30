@@ -163,6 +163,8 @@ def player_state(game, seat, pid, stats):
         tile = board.get(position, {})
         owned.append({"position": position, "name": tile.get("name") or tile.get("sector") or position,
                       "ring": tile.get("ring"), "ships": tile.get("player_ships", [])})
+    waiting = game.gamestate.get("peopleToCheckWith") or []
+    ready = game.gamestate.get("readyForUpkeep") or []
     return {
         "id": pid,
         "name": _clean_name(stats.get("username") or stats.get("player_name") or stats.get("name") or pid),
@@ -174,6 +176,8 @@ def player_state(game, seat, pid, stats):
         "eliminated": bool(stats.get("eliminated")),
         "passed": bool(stats.get("passed")),
         "perma_passed": bool(stats.get("perma_passed")),
+        "upkeep_state": ("waiting" if color in waiting
+                         else "ready" if color in ready else None),
         "is_you": pid == seat,
         "money": stats.get("money"), "science": stats.get("science"),
         "materials": stats.get("materials"),
@@ -314,7 +318,7 @@ def _current_prompts(pending, turn_menus=()):
     if not pending:
         return pending
     superseding = [message for message in pending
-                   if _is_phase_prompt(message) or not _is_standing(message)]
+                   if _is_turn_menu(message) or _is_phase_prompt(message)]
     newest = max((message["id"] for message in superseding), default=0)
     turn_starts = {}
     for message in [*pending, *turn_menus]:
@@ -430,7 +434,9 @@ class WebApp:
                 color, move_count = match.groups()
                 player = game.getPlayerObjectFromColor(color)
                 view, tiles = MoveButtons.buildMoveOriginView(game, player, move_count, "all", "")
-                message["buttons"].extend(buttons_from_view(view))
+                shown = {button.get("custom_id") for button in message["buttons"]}
+                message["buttons"].extend(button for button in buttons_from_view(view)
+                                          if button.get("custom_id") not in shown)
         for message in pending:
             for button in message["buttons"]:
                 match = re.fullmatch(r"FCID([^_]+)_moveQueueDone_(.+)", button.get("custom_id") or "")
@@ -456,6 +462,12 @@ class WebApp:
                     self.store.visible_history(game_id, seat_requested, limit=80)
                     if not row["deleted"] and (row["content"] or row["buttons"] or row["attachments"])]
         messages.reverse()
+        latest_action = self.store.latest_action(game_id)
+        if latest_action:
+            move_results = latest_action.get("moves", [])
+            latest_action = _message(latest_action, players)
+            if move_results:
+                latest_action["moves"] = [_message(row, players) for row in move_results]
 
         ended = bool(game.gamestate.get("gameEnded"))
         if ended:
@@ -482,7 +494,7 @@ class WebApp:
             "game": {
                 "id": game_id,
                 "name": game.gamestate.get("game_name", game_id),
-                "round": game.gamestate.get("roundNum"),
+                "round": game.gamestate.get("roundNum") or 1,
                 "round_max": 8,
                 "s3_remaining": len(game.gamestate.get("tile_deck_300", [])) + len(game.gamestate.get("tile_discard_deck_300", [])),
                 "minor_species": game.gamestate.get("minor_species", []),
@@ -494,6 +506,7 @@ class WebApp:
                     "id": row["id"], "name": row["name"], "color": row["color"],
                     "faction_name": row["faction_name"], "artwork": row["artwork"],
                     "portrait": row["portrait"], "passed": row["passed"],
+                    "upkeep_state": row["upkeep_state"],
                     "eliminated": row["eliminated"], "money": row["money"],
                     "science": row["science"], "materials": row["materials"],
                     "influence_discs": row["influence_discs"], "points": row["points"],
@@ -541,6 +554,7 @@ class WebApp:
                  for row in player_rows],
                 key=lambda row: (row["points"] is None, -(row["points"] or 0))),
             "pending": pending,
+            "latest_action": latest_action,
             "battles": list(battles.values()),
             "history": history,
             "history_more": history_more,
@@ -549,13 +563,16 @@ class WebApp:
         self._snapshots[cache_key] = (stamp, payload)
         return payload
 
-    def _retire_combat_rolls(self, game_id, room, color, before_id):
+    def _retire_combat_rolls(self, game_id, room, color, before_id, pressed_id=""):
         """A combat overview keeps offering rolls after that player rolled.
 
         The engine answers a roll with a newer prompt; the old roll button must
         not be able to roll the same ships again. Only that colour's roll buttons
-        are retired, so the other side's shortcut stays usable.
+        are retired, and only a roll makes them stale: a Carapace or hit choice
+        must leave the pending roll alone. The other side's shortcut stays usable.
         """
+        if "rolldice" not in (pressed_id or "").lower():
+            return
         if not color or ("combat" not in (room or "").lower()
                          and "bombing" not in (room or "").lower()):
             return
@@ -649,6 +666,9 @@ class WebApp:
             init.create_game()
             game_id = init.gamestate["game_id"]
             game = self.game(game_id)
+            for seat, seat_name in players:
+                game.gamestate["players"][str(seat)]["username"] = seat_name  # as /setup does
+            game.update()
             game.setAlliances(body.get("alliances", False))
             game.setup_techs_and_outer_rim(count, body.get("galactic_event_tiles", False), body.get("hyperlanes", False))
             self.store.set_mirror(game_id, False)
@@ -730,18 +750,6 @@ class WebApp:
                 alliances=body.get("alliances", False),
                 community_factions=body.get("community_factions", False),
             )
-        if result["community_sheets"]:
-            from commands.setup_commands import CommunitySheetManager
-
-            manager = CommunitySheetManager(result["faction_thread"], result["drawing"],
-                                            result["community_sheets"])
-            cog = self.bot.get_cog("setup")
-            if cog is not None:
-                cog.community_sheet_managers[result["faction_thread"].id] = manager
-            try:
-                await manager.publish_button()
-            except Exception as exc:  # the game is already created; do not fail the API for a button
-                LOG.warning("cannot publish community faction sheet button: %s", exc)
         return web.json_response({"id": result["id"],
                                   "tabletalk_url": result["tabletalk_url"],
                                   "actions_url": result["actions_url"]}, status=201)
@@ -760,7 +768,7 @@ class WebApp:
             games.append({
                 "id": game_id,
                 "name": game.gamestate.get("game_name", game_id),
-                "round": game.gamestate.get("roundNum"),
+                "round": game.gamestate.get("roundNum") or 1,
                 "active": game.gamestate.get("activePlayerColor", []),
                 "players": [_clean_name(names[pid]) for pid in game.gamestate["players"]],
             })
@@ -850,7 +858,7 @@ class WebApp:
                                  self.store.prompts_in_room(game_id, room)), default=0)
                 await ButtonListener(None).resolveButton(interaction)
                 pressed_color = _button_color({"custom_id": custom_id})
-                self._retire_combat_rolls(game_id, room, pressed_color, before_id)
+                self._retire_combat_rolls(game_id, room, pressed_color, before_id, custom_id)
                 self._prune_research_options(game, room, pressed_color, game_id)
             except Exception as exc:  # the Discord cog reports these to #bot-log; we answer the browser
                 LOG.error("press failed: %s\n%s", exc, traceback.format_exc())
@@ -999,5 +1007,14 @@ if __name__ == "__main__":
     # Dev: point at a copy of the save folder so real games are never written.
     games_path = os.environ.get("WEBUI_GAMESTATE_PATH", config.gamestate_path)
     port = int(os.environ.get("WEBUI_PORT", "8099"))
+    # No Discord here, so no application emojis: name the dice and faction tokens as
+    # :text: so a message that skips its emoji is still visible to a playtest.
+    from glob import glob
+    from helpers import FactionData
+    from helpers.EmojiHelper import Emoji
+    names = [os.path.basename(path)[:-4] for path in glob(os.path.join(
+        ART_DIR, "components", "dice_faces", "dice_*.png"))]
+    names += [Emoji.token_name(faction["artwork"]) for faction in FactionData.FACTIONS.values()]
+    Emoji._app = {name: f":{name}:" for name in names}
     app = build(games_path=games_path).create_app()
     web.run_app(app, host=os.environ.get("WEBUI_HOST", "127.0.0.1"), port=port)

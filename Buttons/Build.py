@@ -19,19 +19,28 @@ class BuildButtons:
         return "_herRaid_" + buttonID.rsplit("_", 1)[1]
 
     @staticmethod
+    def buildsLeft(player, build_apt):
+        """Build units a Build action may still place, across every system it visits."""
+        return max(0, build_apt - player.get("buildsThisAction", 0))
+
+    @staticmethod
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                          buttonID: str, player_helper: PlayerHelper):
         tiles = game.get_owned_tiles(player)
         tiles.sort()
         view = View()
         nested_raid = "herRaidBuild" in buttonID
-        resume_build = "herRegroupResume" in buttonID
+        resume_build = "herRegroupResume" in buttonID or "phaseResume" in buttonID
+        resume_after_move = "herRegroupResumeAfter" in buttonID
         if not nested_raid and not resume_build:
             await interaction.channel.send(f"{player['player_name']} is using their turn to build")
         if buttonID == "startBuild":
             player_helper.stats.pop("infinitePossibilitiesUsed", None)
         if "2" not in buttonID:
             player_helper.spend_influence_on_action("build")
+            player_helper.stats["buildsThisAction"] = 0
+            # a Pulsar build finished without building never cleared its one-unit limit
+            player_helper.stats.pop("pulsarBuild", None)
             if FactionData.has(player, "phase_technology"):
                 player_helper.stats["phaseBuildsThisAction"] = 0
                 player_helper.stats["phaseSwappedThisAction"] = False
@@ -61,10 +70,17 @@ class BuildButtons:
                                  custom_id=f"FCID{player['color']}_herRegroupMove_before"))
         if buttonID == "startBuild":
             UpgradeButtons.addInfinitePossibilitiesButton(view, game, player, "build")
+        if resume_after_move:
+            view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_restartTurn"))
-        await interaction.channel.send(f"{player['player_name']}, choose which tile you would like to build in.",
-                                       view=view)
+        message = f"{player['player_name']}, choose which tile you would like to build in."
+        if (not player.get("passed") and FactionData.has(player, "regroup")
+                and not player.get("herCrossUsed")
+                and (buttonID == "startBuild" or resume_build)):
+            message += " Regroup: this Build action also includes one Move activation."
+        await interaction.channel.send(message, view=view)
         drawing = DrawHelper(game.gamestate)
         if len(tiles) > 0:
             asyncio.create_task(interaction.followup.send(file=await asyncio.to_thread(drawing.mergeLocationsFile,
@@ -80,6 +96,8 @@ class BuildButtons:
         buildApt = FactionData.action_apt(player, "build")
         if suffix or player.get("passed") or player.get("pulsarBuild"):
             buildApt = 1
+        else:
+            buildApt = BuildButtons.buildsLeft(player, buildApt)
         await interaction.channel.send(f"{player['player_name']}, you have {player['materials']} materials to "
                                        f"spend on up to {str(buildApt)} units in this system.", view=view)
 
@@ -95,7 +113,9 @@ class BuildButtons:
         buildApt = FactionData.action_apt(player, "build")
         if suffix or player.get("passed") or player.get("pulsarBuild"):
             buildApt = 1
-        if len(build) == buildApt:
+        else:
+            buildApt = BuildButtons.buildsLeft(player, buildApt)
+        if len(build) >= buildApt:
             await interaction.message.edit(content=(f"You cannot build any more units. Current build is:\n"
                                                     f"{build} for {cost} materials."))
             return
@@ -150,6 +170,9 @@ class BuildButtons:
         if build != "none":
             view.add_item(Button(label="Finished In This System", style=discord.ButtonStyle.red,
                                  custom_id="_".join(buttonElements) + suffix))
+        elif not suffix:  # a Raid build returns via Back to Move; finishing here could skip the Move disc
+            view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Reset Build", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_buildIn_{build_loc}" + suffix))
         if suffix:
@@ -296,6 +319,7 @@ class BuildButtons:
         player_helper.stats["money"] = money
         if suffix:
             player_helper.stats["herCrossUsed"] = True
+        player_helper.stats["buildsThisAction"] = player_helper.stats.get("buildsThisAction", 0) + len(build)
         game.update_player(player_helper)
         drawing = DrawHelper(game.gamestate)
         await interaction.channel.send("This is what the tile looks like after the build. They built the following:\n"
@@ -319,7 +343,8 @@ class BuildButtons:
                 player_helper.stats["pulsarBuild"] = False
                 game.update_player(player_helper)
         view2 = View()
-        if len(build) < buildApt:
+        if not player.get("passed") and not pulsar_build \
+                and BuildButtons.buildsLeft(player_helper.stats, buildApt) > 0:
             view2.add_item(Button(label="Build Somewhere Else", style=discord.ButtonStyle.red,
                                   custom_id="startBuild2_deleteMsg"))
         if (FactionData.has(player, "regroup") and not player.get("passed")
@@ -328,6 +353,7 @@ class BuildButtons:
                                   custom_id=f"FCID{player['color']}_herRegroupMove_after"))
         # a Pulsar build is not a Build action, so it earns no extra upgrade activation
         if not pulsar_build:
+            # first or LAST activation only: taking it after a build ends the action
             UpgradeButtons.addInfinitePossibilitiesButton(view2, game, player, "finish")
         if FactionData.has(player, "phase_technology"):
             player_helper.stats["phaseBuildsThisAction"] = (
@@ -367,5 +393,7 @@ class BuildButtons:
             return
         player_helper.stats["phaseSwappedThisAction"] = True
         player_helper.stats["phaseBuildsThisAction"] += 1
+        # the swap spends one Build activation, so it also counts against the units left
+        player_helper.stats["buildsThisAction"] = player_helper.stats.get("buildsThisAction", 0) + 1
         game.update_player(player_helper)
         await UpgradeButtons.startUpgrade(game, player, interaction, True, "phase", "1")

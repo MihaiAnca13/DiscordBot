@@ -33,16 +33,21 @@ class DraftButtons:
             message.append(f"{x + 1}. {member.mention if member else player[1]}")
             game.addToKey("draftingPlayers", player[0])
         if not tournament:
-            message.append("For your reference, the factions currently available in the bot are the following 10,"
-                        " plus the 6 Terran equivalents. First-timers are encouraged to use the Terran factions,"
-                        " which are all the same and don't have as many quirks"
-                        " (the quirks are tame compared to TI4 asymmetry though).")
-            message.extend(["1. Hydran Progress", "2. Eridani Empire", "3. Orion Hegemony",
-                            "4. Mechanema", "5. Descendants of Draco", "6. Planta",
-                            "7. Wardens of Magellan", "8. Enlightened of Lyra",
-                            "9. Rho Indi Syndicate", "10. The Exiles"])
+            factionNames = ["Hydran Progress", "Eridani Empire", "Orion Hegemony",
+                            "Descendants of Draco", "Mechanema", "Planta",
+                            "Wardens of Magellan", "Enlightened of Lyra",
+                            "Rho Indi Syndicate", "The Exiles"]
+            if game.gamestate.get("community_factions", False):
+                factionNames += [faction["name"] for faction in FactionData.FACTIONS.values()
+                                 if faction.get("community") and faction["name"] != FactionData.FACTIONS["heg"]["name"]]
+            message.append(f"For your reference, the factions currently available in the bot are the following "
+                           f"{len(factionNames)}, plus the 6 Terran equivalents. First-timers are encouraged to use"
+                           " the Terran factions, which are all the same and don't have as many quirks"
+                           " (the quirks are tame compared to TI4 asymmetry though).")
+            message.extend(f"{i}. {name}" for i, name in enumerate(factionNames, 1))
         await channel.send("\n".join(message))
         game.initilizeKey("bannedFactions")
+        game.addToKey("bannedFactions", "heg")  # ponytail: Hegemony hidden from draft; delete this line to re-enable
         if tournament:
             msg2 = "The following factions have been banned:"
             for i in range(1, 10-len(player_list)):
@@ -249,6 +254,12 @@ class DraftButtons:
             game.setup_finished()
         # game.fillInDiscTiles()
         await interaction.channel.send("Done With Setup!")
+        for player_id in temp_player_list:
+            player = game.get_player(player_id, interaction)
+            if player is not None and FactionData.has(player, "battle_focus"):
+                await interaction.channel.send(f"{player['player_name']} is ready: Neutron Bombs and Nanorobots,"
+                                               " a four-slot Tech Track, and reduced ship Initiative."
+                                               " Battle Focus upgrades must use different ship classes.")
 
         if is_initial_setup:
             for player_id in temp_player_list:

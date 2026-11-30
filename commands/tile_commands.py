@@ -9,6 +9,7 @@ from discord.ui import View, Button
 from typing import Optional
 from helpers.CombatHelper import Combat
 from helpers.GamestateHelper import GamestateHelper
+from helpers.GameLock import game_lock
 from helpers.DrawHelper import DrawHelper
 
 
@@ -83,6 +84,10 @@ class TileCommands(commands.GroupCog, name="tile"):
         :return:
         """
         game = GamestateHelper(interaction.channel)
+        tile_position = tile_position.lower()
+        if "-" in tile_position:
+            parent, suffix = tile_position.rsplit("-", 1)
+            tile_position = parent if suffix == "a" else parent + suffix
         player_color = color.value if color else game.get_player(str(interaction.user.id),interaction)["color"]
 
         added_units, removed_units = [], []
@@ -274,6 +279,25 @@ class TileCommands(commands.GroupCog, name="tile"):
         await interaction.followup.send("Reset Techno-Magic upgrades for this combat."
                                         " Choose your temporary parts again.")
 
+    @app_commands.command(name="resume_combat", description="Repost or restart combat initiative in a sector")
+    @app_commands.describe(tile_position="Board position, such as 000",
+                           restart="Start the matchup again with surviving ships and current damage")
+    async def resume_combat(self, interaction: discord.Interaction, tile_position: str,
+                            restart: bool = False):
+        await interaction.response.defer(ephemeral=True)
+        async with game_lock(interaction.channel.name.split("-")[0]):
+            game = GamestateHelper(interaction.channel)
+            tile = game.gamestate["board"].get(tile_position)
+            if tile is None:
+                await interaction.followup.send("There is no tile at that position.", ephemeral=True)
+                return
+            if not (tile.get("combatants") or (tile.get("attacker") and tile.get("defender"))):
+                await interaction.followup.send("Combat has not started at that position.", ephemeral=True)
+                return
+            await Combat.refreshCombatPrompt(game, tile_position, interaction.channel, restart=restart)
+        await interaction.followup.send(f"Combat status for tile {tile_position} posted in this channel.",
+                                        ephemeral=True)
+
     @app_commands.command(name="declare_a_combat_winner")
     async def declare_a_combat_winner(self, interaction: discord.Interaction, tile_position: str):
         game = GamestateHelper(interaction.channel)
@@ -316,17 +340,12 @@ class TileCommands(commands.GroupCog, name="tile"):
             await interaction.followup.send(f"{discovery_id} is not a valid ID. "
                                             "Ping someone who knows the code to find the correct ID.")
             return
-        discName = discTile_data[disc]["name"]
-        drawing = DrawHelper(game.gamestate)
-        file = drawing.show_disc_tile(discName)
-        msg = (f"{interaction.user.mention} you explored a discovery tile and found a {discName}. "
-               "You may keep it for 2 points at the end of the game or use it for its ability.")
-
-        view = View()
-        view.add_item(Button(label="Use it for its ability", style=discord.ButtonStyle.green,
-                             custom_id=f"usedDiscForAbility_{disc}_{tile}"))
-        view.add_item(Button(label="Get 2 Points", style=discord.ButtonStyle.red, custom_id="keepDiscForPoints"))
-        await interaction.followup.send(msg, view=view, file=file)
+        # the choice belongs to the sector's owner, whoever runs the command
+        owner = game.getPlayerObjectFromColor(game.gamestate["board"].get(tile, {}).get("owner"))
+        if owner is None:
+            await interaction.followup.send(f"Nobody controls tile {tile}, so there is no one to resolve it for.")
+            return
+        await DiscoveryTileButtons.sendDiscoveryTileOptions(game, tile, interaction, owner, disc)
 
     @app_commands.command(name="explore_discovery_tile")
     async def explore_discovery_tile(self, interaction: discord.Interaction, tile_position: str):

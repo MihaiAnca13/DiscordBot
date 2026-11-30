@@ -1,6 +1,6 @@
 from Buttons.Explore import ExploreButtons
 from helpers.Turtugan import DeepSpace
-from tests.fakes import FakeInteraction, buttons, reload
+from tests.fakes import FakeInteraction, buttons, player_stats, reload
 
 
 def ring_three_position(game, player):
@@ -44,6 +44,8 @@ def test_reserved_sector_is_offered_on_a_ring_three_position(start_game, press):
                for cid in ids)
     assert any("_random_" in cid for cid in ids)
     assert list(ids.values()).count("Draw from Reserve") == 1
+    assert any("Deep Space Explorers" in content and "2 in reserve" in content
+               for content, _kwargs in channel.sent)
     assert all(tile not in " ".join(ids.values()) for tile in player["deep_space_sectors"])
 
 
@@ -66,6 +68,8 @@ def test_choosing_a_reserved_sector_places_it_without_drawing(start_game, press)
     choice = offer_reserved_choice(press, channel, position)
     tile = game.get_player(1)["deep_space_sectors"][0]
     press(channel, 1, choice)
+    assert any("Drawn from the Deep Space Explorers reserve" in content
+               for content, _kwargs in channel.sent)
     state = reload(game)
     assert state.get_player(1)["deep_space_sectors"] == [x for x in reserve_before if x != tile]
     placement = next(cid for cid in buttons(channel)
@@ -184,6 +188,27 @@ def test_drawing_from_the_normal_stack_keeps_the_reserve(start_game, press):
     offer_reserved_choice(press, channel, position)
     choice = next(cid for cid in buttons(channel) if "_random_" in cid)
     press(channel, 1, choice)
+    assert any("Drawn from the Deep Space Explorers reserve" in content
+               for content, _kwargs in channel.sent)
     state = reload(game)
     assert state.get_player(1)["deep_space_sectors"] == reserve
     assert len(state.gamestate["tile_deck_300"]) == len(deck) - 1
+
+
+def test_empty_random_draw_keeps_reserve_choice_available(make_game):
+    player = {"deep_space_choice": "301", "deep_space_choice_token": 1,
+              "deep_space_sectors": ["302"]}
+    game = make_game({"players": {"1": player}, "tile_deck_300": [],
+                      "tile_discard_deck_300": []})
+    player = game.get_player(1)
+    assert DeepSpace.take(game, player, "301", "random", 1) == (None, "empty")
+    assert DeepSpace.take(game, player, "301", "reserve", 1) == ("302", None)
+
+
+def test_legacy_save_can_supply_deep_space_reserve(make_game):
+    game = make_game({"players": {"1": player_stats("tur")},
+                      "tile_deck_300": ["301"], "tile_discard_deck_300": []})
+    DeepSpace.draw_reserve(game, game.get_player(1))
+    assert DeepSpace.has_reserve(game.get_player(1))
+    assert "301" not in game.get_player(1)["deep_space_sectors"]
+    assert game.gamestate["tile_deck_300"] == ["301"]

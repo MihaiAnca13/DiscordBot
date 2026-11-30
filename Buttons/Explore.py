@@ -92,6 +92,13 @@ class ExploreButtons:
     @staticmethod
     async def startExplore(game: GamestateHelper, player, player_helper: PlayerHelper,
                            interaction: discord.Interaction, buttonID: str):
+        previous_finish = player.pop("exploreFinishMessage", None)
+        if previous_finish is not None:
+            try:
+                await (await interaction.channel.fetch_message(previous_finish)).delete()
+            except discord.NotFound:
+                print(f"Explore finish prompt {previous_finish} was already deleted.")
+            game.update_player(player_helper)
         if "2" not in buttonID:
             player_helper.spend_influence_on_action("explore")
             await interaction.channel.send(f"{player['player_name']} is using their turn to explore")
@@ -167,12 +174,16 @@ class ExploreButtons:
 
     @staticmethod
     async def showExploredTile(game: GamestateHelper, player, interaction: discord.Interaction,
-                               position: str, tileID: str):
+                               position: str, tileID: str, source: str = "deck"):
         drawing = DrawHelper(game.gamestate)
         view = View()
         image = await asyncio.to_thread(drawing.base_tile_image, tileID)
         file2 = await asyncio.to_thread(drawing.show_single_tile, image)
-        await interaction.channel.send(f"Tile explored in position {position}: Tile {tileID}.", file=file2)
+        message = f"Tile explored in position {position}: Tile {tileID}."
+        if source == "reserve":
+            message += (" Drawn from the Deep Space Explorers reserve"
+                        f" ({len(player.get('deep_space_sectors', []))} left).")
+        await interaction.channel.send(message, file=file2)
         playerTiles = ExploreButtons.getListOfTilesPlayerIsIn(game, player)
         view, file = await asyncio.to_thread(drawing.draw_possible_oritentations, tileID, position,
                                              playerTiles, view, player)
@@ -203,7 +214,7 @@ class ExploreButtons:
         if error == "missing":
             await interaction.followup.send("That sector is no longer in your Deep Space reserve.", ephemeral=True)
             return
-        await ExploreButtons.showExploredTile(game, player, interaction, position, tileID)
+        await ExploreButtons.showExploredTile(game, player, interaction, position, tileID, source="reserve")
         await interaction.message.delete()
 
     @staticmethod
@@ -224,7 +235,6 @@ class ExploreButtons:
         await interaction.channel.send(f"Tile added to position {msg[1]}")
         if (game.gamestate["board"][msg[1]]["ancient"] == 0
                 or FactionData.has(player, "may_not_fight_ancients")):
-            view = View()
             if "bh" in game.gamestate["board"][msg[1]].get("type", ""):
                 await interaction.channel.send("This is a black hole tile, "
                                                "so its discovery tile cannot be claimed until a ship moves in, "
@@ -253,8 +263,10 @@ class ExploreButtons:
         ExploreButtons.addHarvesterMoveButton(game, player, view2)
         view2.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                               custom_id=f"FCID{player['color']}_finishAction"))
-        await interaction.channel.send(f"{player['player_name']} when you're finished resolving your action, "
-                                       "you proceed to end of turn things with this button.", view=view2)
+        finish = await interaction.channel.send(f"{player['player_name']} when you're finished resolving your action, "
+                                                "you proceed to end of turn things with this button.", view=view2)
+        player["exploreFinishMessage"] = finish.id
+        game.update_player(player_helper)
         await interaction.message.delete()
 
     @staticmethod
@@ -266,6 +278,8 @@ class ExploreButtons:
         ExploreButtons.addHarvesterMoveButton(game, player, view)
         view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_finishAction"))
-        await interaction.channel.send(f"{player['player_name']} when finished you may resolve your action "
-                                       f"with this button.", view=view)
+        finish = await interaction.channel.send(f"{player['player_name']} when finished you may resolve your action "
+                                                "with this button.", view=view)
+        player["exploreFinishMessage"] = finish.id
+        game.update()
         await interaction.message.delete()

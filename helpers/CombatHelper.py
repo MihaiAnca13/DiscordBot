@@ -1,6 +1,9 @@
 import asyncio
+import json
+import logging
 import random
 
+import aiohttp
 import discord
 from discord.ui import View, Button
 from Buttons.Influence import InfluenceButtons
@@ -15,6 +18,11 @@ from helpers.PlayerHelper import PlayerHelper
 from helpers.ShipHelper import AI_Ship, PlayerShip
 from helpers.Turtugan import Carapace
 from jproperties import Properties
+
+# Combats whose initiative the bot is rolling itself, as (game_id, position).
+# In memory on purpose: a restart should hand the fight back to the players.
+AUTO_ROLLING: set[tuple[str, str]] = set()
+AUTO_ROLL_LIMIT = 200
 
 
 class Combat:
@@ -175,6 +183,13 @@ class Combat:
         return modes.get(color, {}).get(ship_type, {})
 
     @staticmethod
+    def phase_bombing_ship(game: GamestateHelper, color: str, pos: str):
+        """The blueprint that pays the 2 Power for bombing: the one with the most power left."""
+        player = game.getPlayerObjectFromColor(color)
+        types = Combat.phase_ship_types(game, color, pos)
+        return max(types, key=lambda ship: PlayerShip(player, ship).energy, default=None)
+
+    @staticmethod
     def phase_bombing_cost(game: GamestateHelper, color: str, pos: str):
         player = game.getPlayerObjectFromColor(color)
         energy = max((PlayerShip(player, ship).energy
@@ -194,6 +209,10 @@ class Combat:
         if game.gamestate["board"][pos]["owner"] == 0:
             await interaction.followup.send("That sector no longer has an owner to bomb.", ephemeral=True)
             return
+        owner = game.getPlayerObjectFromColor(game.gamestate["board"][pos]["owner"])
+        if owner and "nea" in PlayerHelper(game.get_player_from_color(owner["color"]), owner).getTechs():
+            await interaction.followup.send("Their Neutron Absorber stops Neutron Bombs.", ephemeral=True)
+            return
         parts = customID.split("_")
         if (len(parts) != 3 or parts[2] != str(game.gamestate["roundNum"])
                 or pos not in [tile for sector, tile in Combat.findTilesInContention(game)]
@@ -206,8 +225,20 @@ class Combat:
             await interaction.followup.send("The Phase Module needs 2 Power for Neutron Bombs.",
                                             ephemeral=True)
             return
+        bomb_ship = Combat.phase_bombing_ship(game, player["color"], pos)
+        await interaction.channel.send(f"{player['player_name']} uses Neutron Bombs from their"
+                                       f" {bomb_ship.capitalize()} (2 blueprint Power).")
         await InfluenceButtons.removeInfluenceFinish(
             game, interaction, f"removeInfluenceFinish_{pos}_graveYard", True, player)
+        message = (f"{player['player_name']}, you may place your influence on the tile"
+                   " now that you have destroyed all the enemy population.")
+        await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [player["color"]], message)
+        view = View()
+        view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
+                             custom_id=f"FCID{player['color']}_startPopDrop"))
+        message = (f"{player['player_name']}, if you have enough colony ships, "
+                   "you may use this to drop population after taking control of the sector.")
+        await interaction.channel.send(message, view=view)
 
     @staticmethod
     def phase_declared_planets(game: GamestateHelper, color: str, pos: str):
@@ -238,10 +269,15 @@ class Combat:
         tile["firstShotSide"] = Combat.firstShotSideOf(game, tile["attacker"], tile["defender"])
         tile["firstShotPhase"] = "opponent" if tile["firstShotSide"] else None
         tile["engagementRound"] = 1
+        tile.pop("ancientDestroyedInPairing", None)
         tile.pop("pounceRound", None)
         tile.pop("nineLivesPending", None)
+        tile.pop("nineLivesRiftBackfire", None)
+        tile.pop("nineLivesOldLength", None)
         tile.pop("lyraRerollPending", None)
         tile.pop("lyraRerollToken", None)
+        tile.pop("rolledSteps", None)
+        tile.pop("currentSpeed", None)
         game.setCurrentRoller(None, pos)
         for side in sides:
             for player in side:
@@ -256,7 +292,7 @@ class Combat:
         tm_waiting = await Combat.offerTechnoMagic(game, channel, pos)
         await Carapace.offer(game, channel, pos)
         waiting = await Combat.offerPhaseModule(game, channel, pos)
-        if not waiting and not tm_waiting:
+        if not tm_waiting and not waiting:
             await Combat.promptNextSpeed(game, pos, channel, False)
 
     @staticmethod
@@ -272,6 +308,7 @@ class Combat:
         game.initilizeKey("queuedQuestions")
         game.initilizeKey("queuedDraws")
         game.initilizeKey("peopleToCheckWith")
+        game.initilizeKey("readyForUpkeep")
 
         for tile in tiles:
 
@@ -314,7 +351,8 @@ class Combat:
             player_helper = PlayerHelper(game.get_player_from_color(playerColor), player)
             player_helper2 = PlayerHelper(game.get_player_from_color(p2["color"]), p2)
             wraithNeedsDeclaration = (FactionData.has(player, "phase_module")
-                                      and "neb" in player_helper.getTechs())
+                                      and "neb" in player_helper.getTechs()
+                                      and "nea" not in player_helper2.getTechs())
             if any([FactionData.has(p2, "population_destroyed_in_combat"),
                     game.is_population_gone(pos),
                     ("neb" in player_helper.getTechs() and "nea" not in player_helper2.getTechs()
@@ -323,6 +361,8 @@ class Combat:
                 view.add_item(Button(label="Destroy All Population", style=discord.ButtonStyle.green,
                                      custom_id=f"FCID{winner}_removeInfluenceFinish_{pos}_graveYard"))
                 message = f"{playerName}, you may destroy all enemy influence and population automatically."
+                if wraithNeedsDeclaration:
+                    message += " Neutron Bombs (2 blueprint Power) apply here."
                 asyncio.create_task(thread2.send(message, view=view))
                 message = (f"{playerName}, you may place your influence on the tile"
                            " after destroying the enemy population.")
@@ -340,10 +380,12 @@ class Combat:
                 message = f"{playerName}, you may roll to attempt to kill enemy population."
                 if wraithNeedsDeclaration:
                     if Combat.phase_bombing_cost(game, winner, pos) == 0:
+                        bomb_ship = Combat.phase_bombing_ship(game, winner, pos)
                         view.add_item(Button(label="Use Phase Module: Neutron Bombs (2 Power)",
                                              style=discord.ButtonStyle.blurple,
                                              custom_id=f"FCID{winner}_phaseBombing_{pos}_{game.gamestate['roundNum']}"))
-                        message += " You may use 2 blueprint Power for Neutron Bombs on the population."
+                        message += (f" You may use 2 blueprint Power from your"
+                                    f" {bomb_ship.capitalize()} for Neutron Bombs on the population.")
                     else:
                         message += (" The Phase Module needs 2 Power for Neutron Bombs,"
                                     " so only the roll is available here.")
@@ -528,6 +570,39 @@ class Combat:
         return 1 if colorOrAI in tile["pounceSide"] else 0
 
     @staticmethod
+    def computer_message(game: GamestateHelper, pos: str, colorOrAI: str, speed: int, computer,
+                         shipModel=None):
+        """The computer total with the parts that make it up, and why Pounce is missing."""
+        solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
+        pounce = Combat.pounce_hit(game, pos, colorOrAI, speed)
+        msg = f"\nThis ship type has a +{computer} computer"
+        parts = []
+        if shipModel is None:
+            if solitary or pounce:
+                parts.append(f"+{computer - solitary - pounce} from the blueprint")
+        else:
+            from_parts = shipModel.computer - shipModel.base_computer
+            if from_parts:
+                electron = shipModel.ship_parts.count("elc")
+                parts.append(f"+{from_parts} Electron Computer"
+                             if electron and from_parts == electron else f"+{from_parts} ship parts")
+            if shipModel.base_computer:
+                label = FactionData.of(shipModel.player).get("offboard_computer_label", "off-board")
+                parts.append(f"+{shipModel.base_computer} {label}")
+            phase = computer - shipModel.computer - solitary - pounce
+            if phase:
+                parts.append(f"+{phase} Phase Module")
+        parts += [f"+{value} from {name}" for name, value in
+                  (("Solitary Hunter", solitary), ("Pounce", pounce)) if value]
+        if parts:
+            msg += ": " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0])
+        msg += "."
+        if (speed < 90 and not pounce and game.gamestate["board"][pos].get("engagementRound", 1) == 1
+                and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "pounce")):
+            msg += "\nPounce does not apply: the other side shoots first in this engagement round."
+        return msg
+
+    @staticmethod
     def getBothCombatantShipsBySpeed(game: GamestateHelper, defender, attacker, playerShipsList, pos):
         """defender and attacker are sides: lists of colours."""
         ships = []
@@ -577,6 +652,17 @@ class Combat:
         return len(Combat.sideOf(tile.get("attacker"))) > 1 or len(Combat.sideOf(tile.get("defender"))) > 1
 
     @staticmethod
+    def autoRollAvailable(game: GamestateHelper, pos: str):
+        """Auto-roll is for a fight with the Ancients, a Guardian or the GCDS on
+        one side. A pairing that is player against player is left to the players."""
+        if Combat.isDracoAgainstAncients(game, pos):
+            return False
+        sides = Combat.currentPairing(game, pos)
+        if len(sides) != 2:
+            return False
+        return any("ai" in side for side in sides) and any(color != "ai" for side in sides for color in side)
+
+    @staticmethod
     def getCombatantTag(game: GamestateHelper, pos: str, colorOrAI: str):
         """Faction name and icon to add to one combatant's buttons, or empty
         strings when no Alliance is in the fight and the plain label suffices."""
@@ -589,9 +675,40 @@ class Combat:
     def getTargetButton(game: GamestateHelper, pos: str, ship: str):
         """Label and icon for a target button. An Alliance's members field the
         same ship types, so the ship type alone does not say whose ship it is."""
-        owner, shipType = ship.split("-", 1)
+        unit, _, slot = ship.partition(":")
+        owner, shipType = unit.split("-", 1)
         suffix, emoji = Combat.getCombatantTag(game, pos, owner)
-        return f"Hit {Combat.translateShipAbrToName(shipType)}{suffix}", emoji
+        label = f"Hit {Combat.translateShipAbrToName(shipType)}{suffix}"
+        if slot:
+            label += f" #{int(slot) + 1} ({game.ship_damage(pos, ship)} damage)"
+        return label, emoji
+
+    @staticmethod
+    def targetChoiceView(game, pos, targets, custom_id):
+        view = View()
+        options = []
+        for index, ship in enumerate(targets):
+            label, emoji = Combat.getTargetButton(game, pos, ship)
+            value = custom_id(index, ship)
+            if len(targets) <= 25:
+                view.add_item(Button(label=label, emoji=emoji, style=discord.ButtonStyle.red, custom_id=value))
+            else:
+                options.append(discord.SelectOption(label=label, emoji=emoji, value=value))
+        for start in range(0, len(options), 25):
+            group = options[start:start + 25]
+            view.add_item(discord.ui.Select(placeholder=f"Targets {start + 1}–{start + len(group)}",
+                                            custom_id=f"{group[0].value}_targetSelect", options=group))
+        return view
+
+    @staticmethod
+    def getPopulationTargetView(colorOrAI: str, pos: str, cubes):
+        view = View()
+        for count, cube in enumerate(cubes):
+            advanced = "advanced " if "adv" in cube else ""
+            label = f"Hit {advanced}{cube.replace('adv', '')} population"
+            view.add_item(Button(label=label, style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{colorOrAI}_killPop_{pos}_{cube}_{count}"))
+        return view
 
     @staticmethod
     def getOpponentUnitsThatCanBeHit(game: GamestateHelper, colorOrAI: str, playerShipsList,
@@ -662,7 +779,10 @@ class Combat:
             split_at = text.rfind("\n", 0, 2001) if len(text) > 2000 else len(text)
             if split_at <= 0:
                 split_at = 2000
-            await channel.send(text[:split_at])
+            try:
+                await channel.send(text[:split_at])
+            except (discord.HTTPException, aiohttp.ClientConnectionError, TimeoutError):
+                logging.getLogger(__name__).exception("Failed to send combat report")
             text = text[split_at:].lstrip("\n")
         reports.clear()
 
@@ -673,26 +793,33 @@ class Combat:
         """Offer one die's targets, or assign the hit when there is only one."""
         if not hittableShips:
             return
-        if len(hittableShips) > 1:
+        targets = [target for ship in hittableShips for target in game.damage_targets(pos, ship)]
+        if len(targets) > 1:
             if reports is not None:
                 await Combat.sendCombatReports(interaction.channel, reports)
+            damage = int(str(dieDam).rstrip("!"))
+            bypass = str(dieDam).endswith("!")
+            applied = {damage if bypass else Carapace.incoming_damage(
+                game, pos, ship.split("-")[0],
+                Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage)
+                for ship in hittableShips}
+            if len(applied) == 1:
+                dealt = f"You will deal {applied.pop()} damage."
+            else:
+                dealt = (f"You will deal {min(applied)} to {max(applied)} damage;"
+                         " Carapace Shields reduce a hit by 1.")
             msg = (f"{interaction.user.mention}, choose what ship to hit with the die that rolled a {dieNum}."
-                   f" You will deal {str(dieDam).rstrip('!')} damage. The bot has calculated that you can hit"
-                   f" these ships.")
-            view = View()
-            for ship in hittableShips:
-                label, emoji = Combat.getTargetButton(game, pos, ship)
-                suffix = f"_{counter}" if counter is not None else ""
-                if deferEnd:
-                    suffix += "_defer"
-                buttonID = (f"FCID{colorOrAI}_assignHitTo_{pos}_{colorOrAI}"
-                            f"_{ship}_{dieNum}_{dieDam}{suffix}")
-                view.add_item(Button(label=label, emoji=emoji, style=discord.ButtonStyle.red,
-                                     custom_id=buttonID))
+                   f" {dealt} The bot has calculated that you can hit these ships.")
+            suffix = f"_{counter}" if counter is not None else ""
+            if deferEnd:
+                suffix += "_defer"
+            view = Combat.targetChoiceView(
+                game, pos, targets, lambda index, ship: (
+                    f"FCID{colorOrAI}_assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}{suffix}"))
             await interaction.channel.send(msg, view=view)
             game.setUnresolvedHits(game.gamestate["board"][pos].get("unresolvedHits", 0) + 1, pos)
-        else:
-            buttonID = f"assignHitTo_{pos}_{colorOrAI}_{hittableShips[0]}_{dieNum}_{dieDam}"
+        elif targets:
+            buttonID = f"assignHitTo_{pos}_{colorOrAI}_{targets[0]}_{dieNum}_{dieDam}"
             if deferEnd:
                 buttonID += "_defer"
             await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=deferEnd, reports=reports)
@@ -798,13 +925,15 @@ class Combat:
         sides = Combat.currentPairing(game, pos)
         if len(sides) < 2:
             return view
-        game.setAttackerAndDefender(sides[1], sides[0], pos)
+        defender, attacker = sides
+        if game.gamestate["board"][pos]["owner"] in attacker:
+            defender, attacker = attacker, defender
         if len(sides) > 1:
-            attacker = Combat.sideOf(game.gamestate["board"][pos]["attacker"])
-            defender = Combat.sideOf(game.gamestate["board"][pos]["defender"])
             ships = game.gamestate["board"][pos]["player_ships"][:]
             sortedSpeeds = Combat.getBothCombatantShipsBySpeed(game, defender, attacker, ships, pos)
-            delayedSide = Combat.firstShotSide(game, pos)
+            tile = game.gamestate["board"][pos]
+            delayedSide = (Combat.firstShotSide(game, pos) if Combat.pairingStillPresent(game, pos)
+                           else Combat.firstShotSideOf(game, attacker, defender))
             if delayedSide:
                 sortedSpeeds = ([pair for pair in sortedSpeeds if pair[1] not in delayedSide]
                                 + [pair for pair in sortedSpeeds if pair[1] in delayedSide])
@@ -812,26 +941,34 @@ class Combat:
                 # Each ship rolls for its own colour, even when its side is an Alliance.
                 checker = "" if owner == "ai" else f"FCID{owner}_"
                 suffix, emoji = Combat.getCombatantTag(game, pos, owner)
-                if owner in defender:
-                    if speed < 90:
-                        view.add_item(Button(label=f"(Defender) Roll Initative {speed} Ships{suffix}",
-                                            style=discord.ButtonStyle.green, emoji=emoji,
-                                            custom_id=f"{checker}rollDice_{pos}_{owner}_{str(speed)}_defender"))
-                    else:
-                        view.add_item(Button(label=f"(Defender) Roll Initative {speed-99} Missiles{suffix}",
-                                            style=discord.ButtonStyle.green, emoji=emoji,
-                                            custom_id=f"{checker}rollDice_{pos}_{owner}_{str(speed)}_defender"))
+                spine_modes = False
+                if owner not in ("ai", "") and speed < 90:
+                    playerObj = game.getPlayerObjectFromColor(owner)
+                    spine_modes = FactionData.has(playerObj, "spine_cannons") and any(
+                        speed2 == speed
+                        and PlayerShip(playerObj, shipType).spine_augment() is not None
+                        for speed2, shipType, _count in Combat.getCombatantShipsBySpeed(
+                            game, owner, ships, pos))
+                side = "Defender" if owner in defender else "Attacker"
+                style = discord.ButtonStyle.green if owner in defender else discord.ButtonStyle.red
+                if speed < 90:
+                    label = f"({side}) Roll Initative {speed} Ships{suffix}"
+                    roll_id = f"{checker}rollDice_{pos}_{owner}_{str(speed)}_{side.lower()}"
                 else:
-                    if speed < 90:
-                        view.add_item(Button(label=f"(Attacker) Roll Initative {speed} Ships{suffix}",
-                                            style=discord.ButtonStyle.red, emoji=emoji,
-                                            custom_id=f"{checker}rollDice_{pos}_{owner}_{str(speed)}_attacker"))
-                    else:
-                        view.add_item(Button(label=f"(Attacker) Roll Initative {speed-99} Missiles{suffix}",
-                                            style=discord.ButtonStyle.red, emoji=emoji,
-                                            custom_id=f"{checker}rollDice_{pos}_{owner}_{str(speed)}_attacker"))
+                    label = f"({side}) Roll Initative {speed-99} Missiles{suffix}"
+                    roll_id = f"{checker}rollDice_{pos}_{owner}_{str(speed)}_{side.lower()}"
+                if spine_modes:
+                    view.add_item(Button(label=label + " (+X to Hit)", style=style, emoji=emoji,
+                                         custom_id=roll_id + "_spinehit"))
+                    view.add_item(Button(label=label + " (+X Damage)", style=style, emoji=emoji,
+                                         custom_id=roll_id + "_spinedmg"))
+                else:
+                    view.add_item(Button(label=label, style=style, emoji=emoji, custom_id=roll_id))
         view.add_item(Button(label="Refresh Image", style=discord.ButtonStyle.blurple, custom_id=f"refreshImage_{pos}"))
         view.add_item(Button(label="Remove Units", style=discord.ButtonStyle.gray, custom_id=f"removeUnits_{pos}"))
+        if Combat.autoRollAvailable(game, pos):
+            view.add_item(Button(label="Auto-Roll Combat", style=discord.ButtonStyle.blurple,
+                                 custom_id=f"autoRollCombat_{pos}"))
         if Combat.canResolveStalemate(game, pos) and attacker:
             for color in attacker:
                 checker = "" if color == "ai" else f"FCID{color}_"
@@ -880,6 +1017,143 @@ class Combat:
         await Combat.checkCombatEnd(game, interaction, pos, oldLength)
 
     @staticmethod
+    def describeSurvivors(game: GamestateHelper, pos: str):
+        counts = {}
+        for ship in game.gamestate["board"][pos].get("player_ships", []):
+            if "orb" in ship or "mon" in ship:
+                continue
+            owner, ship_type = ship.split("-", 1)
+            label = "The AI" if owner == "ai" else owner
+            name = Combat.translateShipAbrToName(ship_type)
+            counts[(label, name)] = counts.get((label, name), 0) + 1
+        if not counts:
+            return "no ships are left in the sector"
+        sides = {}
+        for (label, name), count in counts.items():
+            sides.setdefault(label, []).append(f"{count}x {name}")
+        return "; ".join(f"{label}: {', '.join(names)}" for label, names in sides.items())
+
+    @staticmethod
+    def hasPendingCombatChoices(game: GamestateHelper, pos: str):
+        tile = game.gamestate["board"][pos]
+        return bool(tile.get("unresolvedHits", 0) > 0 or tile.get("pendingRiftDice")
+                    or any(tile.get("pendingRiftBackfire", {}).values())
+                    or tile.get("wolfPack") or tile.get("carapacePendingMissiles")
+                    or tile.get("ghostsRetreatPending")
+                    or tile.get("nineLivesPending") or tile.get("lyraRerollPending")
+                    or (tile.get("phaseModuleColors") and not tile.get("phaseModulePrompted"))
+                    or any(not state.get("done") for state in tile.get("carapaceShields", {}).values()))
+
+    @staticmethod
+    async def autoRollCombat(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, player):
+        """Roll both sides of a fight against the AI until it ends, then report
+        the salvos fired and show the survivors.
+
+        Targets are picked the way the bot picks them for the AI; the bot never
+        retreats or spends colony ships. Lyra players must roll manually to use
+        rerolls. Techno-Magic upgrades and stalemates pause auto-roll.
+        """
+        pos = buttonID.split("_")[1]
+        channel = interaction.channel
+        pairing = Combat.currentPairing(game, pos)
+        combatants = [color for side in pairing for color in side]
+        if not Combat.autoRollAvailable(game, pos) or player["color"] not in combatants:
+            await channel.send("Auto-roll is only available to a combatant fighting the AI.")
+            return
+        if Combat.technoMagicPending(game, pos):
+            await channel.send("Finish your Techno-Magic upgrades before auto-rolling.")
+            return
+        tile = game.gamestate["board"][pos]
+        if Combat.hasPendingCombatChoices(game, pos):
+            await channel.send("Resolve the pending combat choices before auto-rolling.")
+            return
+        key = (game.game_id, pos)
+        if key in AUTO_ROLLING:
+            await channel.send("Auto-roll is already running in this tile.")
+            return
+        AUTO_ROLLING.add(key)
+        shots = {"ai": 0, "players": 0}
+        spine_pause = False
+        try:
+            await channel.send("Auto-rolling both sides until the battle ends. The bot will not retreat"
+                               " or spend colony ships, and it picks targets the way it does for the AI."
+                               " Lyra players must roll manually to use rerolls.")
+            for _salvo in range(AUTO_ROLL_LIMIT):
+                sides = Combat.currentPairing(game, pos)
+                if len(sides) < 2:
+                    break
+                if not any("ai" in side for side in sides):
+                    await channel.send("Auto-roll stopped: the fight left is between players.")
+                    break
+                if Combat.technoMagicPending(game, pos):
+                    await channel.send("Auto-roll paused: finish the Techno-Magic upgrades,"
+                                       " then press Auto-Roll again.")
+                    break
+                if Combat.canResolveStalemate(game, pos):
+                    break
+                tile = game.gamestate["board"][pos]
+                pending = [tile.get("currentSpeed"), tile.get("currentRoller")]
+                if None not in pending and pending not in tile.get("rolledSteps", []):
+                    nextSpeed, nextOwner = pending
+                    wrapped = False
+                else:
+                    nextSpeed, nextOwner, wrapped = Combat.nextInitiative(game, pos)
+                if nextOwner is None:
+                    break
+                # A retreat is a player decision; hand the destination prompt back.
+                if [nextSpeed, nextOwner] in game.getRetreatingUnits(pos):
+                    break
+                if wrapped:
+                    tile = game.gamestate["board"][pos]
+                    await Combat.checkForMorphShield(game, pos, channel, tile["player_ships"][:],
+                                                     Combat.sideOf(tile["attacker"])
+                                                     + Combat.sideOf(tile["defender"]))
+                    await Carapace.offer(game, channel, pos)
+                    if Combat.hasPendingCombatChoices(game, pos):
+                        game.setCurrentRoller(nextOwner, pos)
+                        game.setCurrentSpeed(nextSpeed, pos)
+                        await channel.send("Auto-roll paused: set Carapace Shields, then press Auto-Roll again.")
+                        break
+                if (nextOwner != "ai" and nextSpeed < 99
+                        and FactionData.has(game.getPlayerObjectFromColor(nextOwner), "spine_cannons")
+                        and Combat.spine_mode_options(game, nextOwner, pos, nextSpeed)):
+                    game.setCurrentRoller(nextOwner, pos)
+                    game.setCurrentSpeed(nextSpeed, pos)
+                    spine_pause = True
+                    await channel.send("Auto-roll paused: pick a Spine Cannon mode for this roll,"
+                                       " then press Auto-Roll again.")
+                    break
+                shots["ai" if nextOwner == "ai" else "players"] += 1
+                game.setCurrentRoller(nextOwner, pos)
+                game.setCurrentSpeed(nextSpeed, pos)
+                await Combat.rollDice(game, f"rollDice_{pos}_{nextOwner}_{nextSpeed}_deleteMsg",
+                                      interaction, auto=True)
+                tile = game.gamestate["board"][pos]
+                if Combat.hasPendingCombatChoices(game, pos):
+                    await channel.send("Auto-roll paused: a manual choice is needed here."
+                                       " Resolve it, then press Auto-Roll again.")
+                    break
+            else:
+                await channel.send(f"Auto-roll stopped after {AUTO_ROLL_LIMIT} salvos."
+                                   " Press Auto-Roll again to continue.")
+        finally:
+            AUTO_ROLLING.discard(key)
+
+        tile = game.gamestate["board"][pos]
+        if len(Combat.currentPairing(game, pos)) == 2:
+            # Stopped before the end: hand the normal prompt (retreat, stalemate) back.
+            if not Combat.hasPendingCombatChoices(game, pos):
+                await Combat.promptNextSpeed(game, pos, channel, False, repeat=spine_pause)
+            return
+        summary = (f"**Auto-Roll Summary — system {int(tile['sector'])}, position {pos}**\n"
+                   f"The AI fired {shots['ai']} salvo{'s' if shots['ai'] != 1 else ''};"
+                   f" the players fired {shots['players']} salvo{'s' if shots['players'] != 1 else ''}.\n"
+                   f"Remaining ships: {Combat.describeSurvivors(game, pos)}")
+        drawing = DrawHelper(game.gamestate)
+        file = await asyncio.to_thread(drawing.board_tile_image_file, pos)
+        await channel.send(summary, file=file)
+
+    @staticmethod
     def getRiftBackfireAllocation(game: GamestateHelper, colorOrAI, player_ships, pos, totalDamage):
         """Pool a salvo's rift backfire over the owner's rift ships.
         Destroy largest to smallest if possible, else deal as much damage as
@@ -891,9 +1165,10 @@ class Combat:
             shipModel = PlayerShip(game.gamestate["players"][player], shipType)
             if "pink" not in shipModel.dice:
                 continue
-            needed = shipModel.hull + 1 - game.gamestate["board"][pos].get("damage_tracker", {}).get(ship, 0)
-            entries.append((ship, shipModel.cost, needed))
-        entries.sort(key=lambda entry: entry[1], reverse=True)
+            for target in game.damage_targets(pos, ship):
+                needed = shipModel.hull + 1 - game.ship_damage(pos, target)
+                entries.append((target, shipModel.cost, needed))
+        entries.sort(key=lambda entry: (-entry[1], entry[2]))
         allocation = []
         remaining = totalDamage
         for ship, _cost, needed in entries:
@@ -911,7 +1186,8 @@ class Combat:
         return allocation
 
     @staticmethod
-    def getAIHitAllocation(game: GamestateHelper, colorOrAI, pos, speed, dice, computer):
+    def getAIHitAllocation(game: GamestateHelper, colorOrAI, pos, speed, dice, computer,
+                           ignore_shields: bool = False):
         """Choose targets for a whole AI salvo before any hits are applied.
 
         shortcut: exhaustive allocation search grows exponentially; optimize
@@ -919,7 +1195,8 @@ class Combat:
         """
         ships = game.gamestate["board"][pos]["player_ships"][:]
         targets_by_die = [
-            Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, ships, die[0], computer, pos, speed)
+            Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, ships, die[0], computer, pos, speed,
+                                                ignore_shields)
             for die in dice
         ]
         models = {}
@@ -937,7 +1214,8 @@ class Combat:
                 player = game.get_player_from_color(owner)
                 model = PlayerShip(game.gamestate["players"][player], ship_type)
             models[target] = model
-            initial_damage[target] = game.add_damage(target, pos, 0)
+            initial_damage[target] = sorted(
+                (game.ship_damage(pos, ship) for ship in game.damage_targets(pos, target)), reverse=True)
         targets = sorted(models, key=lambda target: (models[target].cost, target), reverse=True)
 
         best_score = None
@@ -947,25 +1225,28 @@ class Combat:
             nonlocal best_score, best_allocation
             if die_index == len(dice):
                 candidate_score = (tuple(destroyed[target] for target in targets),
-                                   tuple(damage[target] for target in targets))
+                                   tuple(sum(damage[target]) for target in targets))
                 if best_score is None or candidate_score > best_score:
                     best_score = candidate_score
                     best_allocation = allocation[:]
                 return
             options = list(dict.fromkeys(
                 target for target in targets_by_die[die_index]
-                if destroyed[target] < ships.count(target))) or [None]
+                if damage[target])) or [None]
             for target in options:
                 next_damage = damage.copy()
                 next_destroyed = destroyed.copy()
                 if target is not None:
                     owner, ship_type = target.split("-", 1)
                     ship_class = models[target].ship_type if owner != "ai" else ship_type.replace("adv", "")
-                    next_damage[target] += Carapace.incoming_damage(
+                    current, *remaining = damage[target]
+                    current += Carapace.incoming_damage(
                         game, pos, owner, ship_class, colorOrAI, dice[die_index][1])
-                    if next_damage[target] > models[target].hull:
+                    if current > models[target].hull:
                         next_destroyed[target] += 1
-                        next_damage[target] = 0
+                    else:
+                        remaining.insert(0, current)
+                    next_damage[target] = remaining
                 allocation.append(target)
                 search(die_index + 1, allocation, next_damage, next_destroyed)
                 allocation.pop()
@@ -976,6 +1257,13 @@ class Combat:
     @staticmethod
     async def applyRiftBackfire(game: GamestateHelper, colorOrAI, interaction: discord.Interaction, pos, totalDamage,
                                 deferEnd: bool = False):
+        tile = game.gamestate["board"][pos]
+        if tile.get("nineLivesPending"):
+            # A shooter lost to backfire still gets all the hits from this salvo.
+            pending = tile.setdefault("nineLivesRiftBackfire", {})
+            pending[colorOrAI] = pending.get(colorOrAI, 0) + totalDamage
+            game.update()
+            return
         reports = []
         for ship, damage in Combat.getRiftBackfireAllocation(game, colorOrAI,
                                                              game.gamestate["board"][pos]["player_ships"][:],
@@ -1040,9 +1328,10 @@ class Combat:
                         emojiName = f"dice_{Combat.translateColorToName(die)}_{random_number}"
                         matching_emojis = ([Emoji._app[emojiName]] if emojiName in Emoji._app
                                            else [e for e in interaction.guild.emojis if e.name == emojiName])
-                        msg += str(num) + " "
                         if len(matching_emojis) > 0:
                             msg2 += str(matching_emojis[0]) + " "
+                        else:
+                            msg += str(num) + " "
                         dieNums.append([random_number, Combat.translateColorToDamage(die, random_number), die])
                 if shipModel.computer > 0:
                     msg += f"\nThis ship type has a +{shipModel.computer} computer."
@@ -1101,55 +1390,32 @@ class Combat:
         game.setUnresolvedHits(hitsToAssign, pos)
         pendingDice = game.gamestate["board"][pos]["pendingRiftDice"]
         shipType = pendingDice.pop(str(counter))
-        if dieNum == 1 or dieNum == 6:
+        held = await Combat.offerRiftNineLives(game, interaction, pos, colorOrAI, player_ships,
+                                              speed, dieNum, dieDam, counter)
+        if not held and (dieNum == 1 or dieNum == 6):
             pendingBackfire = game.gamestate["board"][pos].setdefault("pendingRiftBackfire", {})
             pendingBackfire[shipType] = pendingBackfire.get(shipType, 0) + 1
         game.update()
         update = False
-        if dieNum > 3:
+        if dieNum > 3 and not held:
             hittableShips = Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, player_ships,
                                                                 6, 0, pos, speed)
         if len(hittableShips) > 0:
             if speed == 1000:
                 msg = (f"{interaction.user.name}, choose what population to hit"
                         f" with the die that rolled a {dieNum}.")
-
-                view = View()
-                for count, cube in enumerate(hittableShips):
-                    advanced = "advanced " if "adv" in cube else ""
-                    label = f"Hit {advanced}{cube.replace('adv', '')} population"
-                    buttonID = f"FCID{colorOrAI}_killPop_{pos}_{cube}_{count}"
-                    view.add_item(Button(label=label, style=discord.ButtonStyle.gray,
-                                            custom_id=buttonID))
+                view = Combat.getPopulationTargetView(colorOrAI, pos, hittableShips)
                 asyncio.create_task(interaction.channel.send(msg, view=view))
             else:
                 update = True
-                if len(hittableShips) > 1:
-                    msg = (f"{interaction.user.mention}, choose what ship to hit"
-                            f" with the die that rolled a {dieNum}. You will deal {dieDam} damage. "
-                            "The bot has calculated that you can hit these ships.")
-                    view = View()
-                    for ship in hittableShips:
-                        label, emoji = Combat.getTargetButton(game, pos, ship)
-                        buttonID = (f"FCID{colorOrAI}_assignHitTo_{pos}_{colorOrAI}"
-                                    f"_{ship}_{dieNum}_{dieDam}_{counter}")
-                        view.add_item(Button(label=label, emoji=emoji, style=discord.ButtonStyle.red,
-                                                custom_id=buttonID))
-                    await interaction.channel.send(msg, view=view)
-                    hitsToAssign = 1
-                    if "unresolvedHits" in game.gamestate["board"][pos]:
-                        hitsToAssign = game.gamestate["board"][pos]["unresolvedHits"] + 1
-                    game.setUnresolvedHits(hitsToAssign, pos)
-                else:
-                    ship = hittableShips[0]
-                    buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}"
-                    await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=True)
+                await Combat.offerHitPrompt(game, interaction, pos, colorOrAI, hittableShips,
+                                            dieNum, dieDam, counter, deferEnd=True)
             hitsToAssign = 0
 
         board = game.gamestate["board"][pos]
         if shipType not in pendingDice.values():
             await Combat.resolvePendingRiftBackfire(game, colorOrAI, interaction, pos, shipType, deferEnd=True)
-        if speed != 1000:
+        if speed != 1000 and not Combat.has_pending_nine_lives(game, pos):
             if "unresolvedHits" in game.gamestate["board"][pos]:
                 hitsToAssign = board["unresolvedHits"]
             salvoDone = hitsToAssign == 0 and not pendingDice
@@ -1162,17 +1428,21 @@ class Combat:
 
     @staticmethod
     def die_damage(game: GamestateHelper, colorOrAI: str, dieColor: str, face: int,
-                   damage_bonus: int = 0, split: bool = False):
+                   damage_bonus: int = 0, split: bool = False, shielded: bool = False):
         """The hits one physical die deals: its colour's damage, Spine's bonus and Built for War's
-        extra damage on a six. A split die deals the same total as separate one-damage hits."""
+        extra damage on a six. A split die deals the same total as separate one-damage hits.
+        Carapace Shields dock the die by one before it can split."""
         total = Combat.translateColorToDamage(dieColor, face) + damage_bonus
         if (face == 6 and dieColor != "pink" and colorOrAI != "ai"
                 and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "built_for_war")):
             total += 1
-        return [1] * total if split else [total]
+        if shielded:
+            total = max(0, total - 1)
+        # a fully shielded die is still one miss (Lyra rerolls, Wulfen misses)
+        return [1] * total if split and total else [total]
 
     @staticmethod
-    async def rollDice(game: GamestateHelper, buttonID: str, interaction: discord.Interaction):
+    async def rollDice(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, auto: bool = False):
         pos = buttonID.split("_")[1]
         colorOrAI = buttonID.split("_")[2]
         speed = int(buttonID.split("_")[3])
@@ -1180,21 +1450,25 @@ class Combat:
                       else "spinedmg" if "spinedmg" in buttonID else None)
         tile = game.gamestate["board"][pos]
         pairing = Combat.sideOf(tile.get("attacker")) + Combat.sideOf(tile.get("defender"))
-        # Initiative 1000 is population bombing, which has no pairing.
-        if speed != 1000 and pairing and colorOrAI not in pairing:
-            await interaction.channel.send("The combat pairing changed. Press Refresh Image and roll again.")
-            return
         if Combat.technoMagicPending(game, pos):
             await interaction.channel.send("Finish your Techno-Magic upgrades before rolling initiative.")
             return
+        if speed != 1000 and len(Combat.currentPairing(game, pos)) < 2:
+            await interaction.channel.send("The combat in this sector has already ended.")
+            return
+        # Initiative 1000 is population bombing, which has no pairing.
+        if speed != 1000 and pairing:
+            if not Combat.pairingStillPresent(game, pos):
+                await interaction.channel.send(f"The matchup changed. Run `/tile resume_combat tile_position:{pos}`.")
+                return
+            if colorOrAI not in pairing:
+                await interaction.channel.send("The combat pairing changed. Press Refresh Image for updated controls.")
+                return
         if tile.get("phaseModuleColors") and not tile.get("phaseModulePrompted"):
             await interaction.channel.send("Declare Phase Module options before rolling initiative.")
             return
         if tile.get("ghostsRetreatPending"):
             await interaction.channel.send("A retreat is being resolved; choose its destination first.")
-            return
-        if speed != 1000 and len(Combat.currentPairing(game, pos)) < 2:
-            await interaction.channel.send("The combat in this sector has already ended.")
             return
         if (speed != 1000 and pairing
                 and (tile.get("phaseModuleColors") or tile.get("ghostsRetreatPending"))):
@@ -1205,7 +1479,22 @@ class Combat:
                 await interaction.channel.send("That initiative step is no longer valid. Use the current prompt.")
                 return
         if speed != 1000:
+            step = [speed, colorOrAI]
+            rolled = tile.get("rolledSteps", [])
+            if step in rolled:
+                await interaction.channel.send(
+                    "That initiative step has already rolled this engagement round. Use the current prompt.")
+                return
+            pending = [tile.get("currentSpeed"), tile.get("currentRoller")]
+            if (not auto and None not in pending and step != pending and pending not in rolled):
+                await interaction.channel.send(
+                    "That initiative step is not current. "
+                    f"Run `/tile resume_combat tile_position:{pos}` to repost the pending roll.")
+                return
+            # only a roll that goes ahead ends the shield choices for this round
             Carapace.close_controls(game, pos)
+            tile.setdefault("rolledSteps", []).append(step)
+            game.update()
         if colorOrAI == "ai":
             await Combat.rollDiceAI(game, buttonID, interaction)
             return
@@ -1229,7 +1518,7 @@ class Combat:
         deferred_nine_lives = set()
         for ship in ships:
             if ship[0] == speed or speed == (ship[0]+99) or speed == 1000:
-                name = interaction.user.mention
+                name = game.getPlayerObjectFromColor(colorOrAI)["player_name"]
                 player = game.get_player_from_color(colorOrAI)
                 rollerType = ship[1]
                 shipModel = PlayerShip(game.gamestate["players"][player], rollerType)
@@ -1270,6 +1559,7 @@ class Combat:
                 dieNums = []
                 msg2 = "\n"
                 shipRiftBackfire = 0
+                shielded = Carapace.engaged(game, pos, colorOrAI, shipModel.ship_type)
                 for x in range(ship[2]):
                     for die_index, die in enumerate(dice):
                         source = sources[die_index] if die_index < len(sources) else None
@@ -1279,14 +1569,15 @@ class Combat:
                         roll_id += 1
                         random_number = random.randint(1, 6)
                         if random_number == 6:
-                            wolf_sixes[rollerType] = wolf_sixes.get(rollerType, 0) + 1
+                            wolf_sixes.setdefault(rollerType, []).append(die)
                         num = str(random_number).replace("1", "Miss").replace("6", ":boom:")
                         emojiName = f"dice_{Combat.translateColorToName(die)}_{random_number}"
                         matching_emojis = ([Emoji._app[emojiName]] if emojiName in Emoji._app
                                            else [e for e in interaction.guild.emojis if e.name == emojiName])
-                        msg += str(num) + " "
                         if len(matching_emojis) > 0:
                             msg2 += str(matching_emojis[0]) + " "
+                        else:
+                            msg += str(num) + " "
                         # dieFiles.append(drawing.use_image("images/resources/components/dice_faces/dice_" +
                         #                                   Combat.translateColorToName(die) +
                         #                                   "_" + str(random_number) + ".png"))
@@ -1301,24 +1592,48 @@ class Combat:
                         if speed == 1000:
                             split = True
                         hits = Combat.die_damage(game, colorOrAI, die, random_number,
-                                                 damage_bonus, split)
+                                                 damage_bonus, split, shielded)
+                        # A die that hits nothing is one miss, not one prompt per point of
+                        # damage. Ships may have died to an earlier ship type in this salvo.
+                        if len(hits) > 1 and die != "pink" and not Combat.getOpponentUnitsThatCanBeHit(
+                                game, colorOrAI, game.gamestate["board"][pos]["player_ships"][:],
+                                random_number,
+                                computerVal + (spine_bonus if spine_mode == "spinehit"
+                                               and source == cannon_index else 0),
+                                pos, speed, ignoreShields):
+                            hits = [sum(hits)]
                         die_total = sum(hits)
-                        for hit in hits:
+                        # A Rift miss can still backfire or be rerolled by Lyra.
+                        for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total])
                 if computerVal > 0:
-                    msg += f"\nThis ship type has a +{computerVal} computer."
-
-                shielded = Carapace.engaged(game, pos, colorOrAI, shipModel.ship_type)
-                if shielded:
-                    for die in dieNums:
-                        die[1] = Carapace.weapon_damage(game, pos, colorOrAI,
-                                                        shipModel.ship_type, die[1])
+                    msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal, shipModel)
+                if (FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "built_for_war")
+                        and any(die[0] == 6 and die[2] != "pink" for die in dieNums)):
+                    msg += "\nBuilt for War: each unmodified non-Rift 6 in this roll deals +1 damage."
+                if spine_bonus:
+                    gun = Combat.part_name(shipModel.ship_parts[cannon_index])
+                    if spine_mode == "spinehit":
+                        msg += f"\nSpine Cannon augment: the {gun} adds +{spine_bonus} to Hit for its dice."
+                    else:
+                        msg += (f"\nSpine Cannon augment: the {gun} adds +{spine_bonus} Damage"
+                                " to its dice (die damage + augment).")
 
                 if len(dice) > 0:
                     # await interaction.channel.send(msg,file=drawing.append_images(dieFiles))
-                    await interaction.channel.send(msg + msg2)
+                    await Combat.sendCombatReports(interaction.channel, [msg + msg2])
                     oldNumPeeps = len(Combat.findPlayersInTile(game, pos))
-                    for die in dieNums:
+                    # A rift die defers the salvo's combat-end check, so every hit in
+                    # the same salvo must defer too or the kill is declared twice.
+                    salvo_defer = is_wolf or any(die[2] == "pink" for die in dieNums)
+                    allocation = None
+                    if auto:
+                        # Pool this salvo the way the bot already allocates the AI's hits.
+                        dice_for_ai = [[6 if die[2] == "pink" and die[0] > 3 else die[0], die[1], die[2]]
+                                       for die in dieNums]
+                        allocation = Combat.getAIHitAllocation(game, colorOrAI, pos, speed,
+                                                              dice_for_ai, computerVal, ignoreShields)
+                    for die_index, die in enumerate(dieNums):
                         if die[4] in deferred_nine_lives:
                             continue
                         counter = counter + 1
@@ -1337,11 +1652,17 @@ class Combat:
                         computer_val = computerVal + hit_bonus
                         die_hits = [entry[1] for entry in dieNums if entry[4] == die_roll_id]
                         hittableShips = []
-                        if incoming_shield and dieColor != "pink":
+                        # A die that cannot hit even before the shield penalty has no choice to make.
+                        shield_choice = (incoming_shield and dieColor != "pink" and any(
+                            Carapace.engaged(game, pos, target.split("-")[0],
+                                             Combat.translateShipAbrToName(target.split("-")[1]))
+                            for target in Combat.getOpponentUnitsThatCanBeHit(
+                                game, colorOrAI, player_ships, dieNum, computer_val, pos, speed, ignoreShields)))
+                        if shield_choice:
                             update = True
                             await Carapace.prompt_missile(game, interaction, pos, colorOrAI,
                                                           shipModel.ship_type, computerVal,
-                                                          speed, dieNum, dieDam, counter)
+                                                          speed, dieNum, dieDam, counter, ignoreShields)
                             continue
                         if dieColor != "pink":
                             hittableShips = Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, player_ships,
@@ -1369,7 +1690,8 @@ class Combat:
                                     wolf_miss_ids.add(die_roll_id)
                                     wolf_misses.append([rollerType, dieNum, die_wolf_damage, dieColor,
                                                         computer_val, die_source, hit_bonus, die_damage_bonus])
-                                if all([player is not None,
+                                if all([not auto,
+                                        player is not None,
                                         FactionData.has(game.gamestate["players"][player],
                                                         "reroll_dice_with_colony_ships"),
                                         game.gamestate["players"][player]["colony_ships"] > 0,
@@ -1377,15 +1699,18 @@ class Combat:
                                     await Combat.offerLyraReroll(game, interaction, pos, {
                                         "roller": colorOrAI, "computer": computer_val, "speed": speed,
                                         "dieColor": dieColor, "damageBonus": die_damage_bonus,
-                                        "split": len(die_hits) > 1, "shielded": shielded,
+                                        # bombing splits every die, so a reroll kills one cube per damage
+                                        "split": len(die_hits) > 1 or speed == 1000,
+                                        "shielded": shielded,
                                         "ignore": ignoreShields, "shipType": shipModel.ship_type,
                                         "counter": counter})
                                 continue
                         else:
-                            if all([player is not None,
-                                        "Lyra" in game.gamestate["players"][player]["name"],
-                                        game.gamestate["players"][player]["colony_ships"] > 0,
-                                        oldNumPeeps == len(Combat.findPlayersInTile(game, pos))]):
+                            if all([not auto,
+                                    player is not None,
+                                    "Lyra" in game.gamestate["players"][player]["name"],
+                                    game.gamestate["players"][player]["colony_ships"] > 0,
+                                    oldNumPeeps == len(Combat.findPlayersInTile(game, pos))]):
                                     viewLyr = View()
                                     label = "Reroll Die"
                                     buttonID = (f"FCID{colorOrAI}_rerollDie_{pos}_{colorOrAI}"
@@ -1414,6 +1739,9 @@ class Combat:
                                     pendingDice[str(counter)] = rollerType
                                     game.update()
                                     continue
+                            if await Combat.offerRiftNineLives(game, interaction, pos, colorOrAI, player_ships,
+                                                               speed, dieNum, dieDam, counter):
+                                continue
                             if dieNum == 2 or dieNum == 3:
                                 continue
                             if dieNum == 1 or dieNum == 6:
@@ -1430,28 +1758,32 @@ class Combat:
                             if speed == 1000:
                                 msg = (f"{interaction.user.name}, choose what population to hit"
                                        f" with the die that rolled a {dieNum}.")
-
-                                view = View()
-                                for count, cube in enumerate(hittableShips):
-                                    advanced = "advanced " if "adv" in cube else ""
-                                    label = f"Hit {advanced}{cube.replace('adv', '')} population"
-                                    buttonID = f"FCID{colorOrAI}_killPop_{pos}_{cube}_{count}"
-                                    view.add_item(Button(label=label, style=discord.ButtonStyle.gray,
-                                                         custom_id=buttonID))
+                                view = Combat.getPopulationTargetView(colorOrAI, pos, hittableShips)
                                 asyncio.create_task(interaction.channel.send(msg, view=view))
                             else:
                                 update = True
-                                await Combat.offerHitPrompt(game, interaction, pos, colorOrAI, hittableShips,
-                                                            dieNum, dieDam, counter=counter,
-                                                            deferEnd=dieColor == "pink" or is_wolf, reports=reports)
-                                deferredEnd = deferredEnd or dieColor == "pink" or is_wolf
+                                if auto:
+                                    ship = allocation[die_index]
+                                    if ship is None:
+                                        continue
+                                    buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}"
+                                    if salvo_defer:
+                                        buttonID += "_defer"
+                                    await Combat.assignHitTo(game, buttonID, interaction, False,
+                                                             deferEnd=salvo_defer, reports=reports)
+                                else:
+                                    await Combat.offerHitPrompt(game, interaction, pos, colorOrAI, hittableShips,
+                                                                dieNum, dieDam, counter=counter,
+                                                                deferEnd=salvo_defer, reports=reports)
+                                deferredEnd = deferredEnd or salvo_defer
                     await Combat.sendCombatReports(interaction.channel, reports)
                     if shipRiftBackfire > 0:
                         await Combat.applyRiftBackfire(game, colorOrAI, interaction, pos, shipRiftBackfire,
                                                        deferEnd=True)
                         deferredEnd = True
 
-        if deferredEnd and not is_wolf:
+        if (deferredEnd and not is_wolf
+                and (speed != 1000 or oldLength != len(Combat.findPlayersInTile(game, pos)))):
             await Combat.checkCombatEnd(game, interaction, pos, oldLength)
         hitsToAssign = 0
         if (speed != 1000 and not Carapace.has_pending_missiles(game, pos)
@@ -1513,11 +1845,13 @@ class Combat:
             return
         color = state["color"]
         player = game.getPlayerObjectFromColor(color)
-        sixes = sum(state["sixes"].values())
+        sixes = sum(len(colors) for colors in state["sixes"].values())
         if sixes > 0:
+            faces = " ".join(Combat.die_face(interaction, dieColor, 6)
+                             for colors in state["sixes"].values() for dieColor in colors)
             view = View()
             for index, miss in enumerate(state["misses"]):
-                if miss[3] != "pink" and state["sixes"].get(miss[0], 0) > 0:
+                if miss[3] != "pink" and state["sixes"].get(miss[0]):
                     view.add_item(Button(
                         label=f"Convert a {Combat.translateShipAbrToName(miss[0])} miss ({miss[2]} damage)",
                         style=discord.ButtonStyle.green,
@@ -1527,8 +1861,10 @@ class Combat:
             view.add_item(Button(label="Done", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{color}_wolfPackDone_{pos}"))
             await interaction.channel.send(
-                f"{player['player_name']}, Wolf Pack: {sixes} six{'es' if sixes != 1 else ''}. "
-                "Convert a miss from the same attack pool into a hit, or save a reroll for a later ship.",
+                f"{player['player_name']}, Wolf Pack: {sixes} six{'es' if sixes != 1 else ''}"
+                f" ({faces}). "
+                "Convert a miss from the same attack pool into a guaranteed hit (it counts as a 6),"
+                " or save a reroll for a later ship.",
                 view=view)
             return
         if state["available"] > 0:
@@ -1583,6 +1919,7 @@ class Combat:
             ships = game.gamestate["board"][pos]["player_ships"][:]
             targets = Combat.getOpponentUnitsThatCanBeHit(
                 game, color, ships, die_num, computer, pos, state["speed"])
+            targets = [target for ship in targets for target in game.damage_targets(pos, ship)]
             state["pendingHit"] = {"dieNum": die_num, "dieDam": damage, "dieColor": die_color,
                                    "targets": targets, "source": die_source,
                                    "hitBonus": hit_bonus, "damageBonus": damage_bonus}
@@ -1599,11 +1936,8 @@ class Combat:
                 await Combat.wolfPackPrompt(game, pos, interaction)
             else:
                 save()
-                view = View()
-                for index, ship in enumerate(targets):
-                    label, emoji = Combat.getTargetButton(game, pos, ship)
-                    view.add_item(Button(label=label, emoji=emoji, style=discord.ButtonStyle.red,
-                                         custom_id=f"FCID{color}_wolfPackTarget_{pos}_{index}"))
+                view = Combat.targetChoiceView(
+                    game, pos, targets, lambda index, ship: f"FCID{color}_wolfPackTarget_{pos}_{index}")
                 await interaction.channel.send(
                     f"{player['player_name']}, choose the ship your Wolf Pack hit damages.", view=view)
 
@@ -1611,21 +1945,28 @@ class Combat:
             index = int(parts[2])
             miss = state["misses"][index]
             pool = miss[0]
-            if state["sixes"].get(pool, 0) <= 0:
+            if not state["sixes"].get(pool):
                 return
-            state["sixes"][pool] -= 1
+            state["sixes"][pool].pop()
             state["misses"].pop(index)
             save()
+            await interaction.channel.send(
+                f"{player['player_name']} used Wolf Pack: the"
+                f" {Combat.translateShipAbrToName(pool)} miss counts as a"
+                f" {Combat.die_face(interaction, miss[3], 6)}, so it hits.")
             await targets_for(6, 0, miss[2], miss[3], miss[5], miss[6], miss[7])
         elif kind == "wolfPackSave":
-            pool = next(pool for pool, count in state["sixes"].items() if count > 0)
-            state["sixes"][pool] -= 1
+            pool = next(pool for pool, colors in state["sixes"].items() if colors)
+            state["sixes"][pool].pop()
             banks = tile.setdefault("wolfPackRerolls", {})
             banks[color] = banks.get(color, 0) + 1
             save()
+            await interaction.channel.send(
+                f"{player['player_name']} used Wolf Pack: saved a reroll for a ship firing later"
+                f" this round ({banks[color]} saved).")
             await Combat.wolfPackPrompt(game, pos, interaction)
         elif kind == "wolfPackDone":
-            state["sixes"] = {pool: 0 for pool in state["sixes"]}
+            state["sixes"] = {pool: [] for pool in state["sixes"]}
             save()
             await Combat.wolfPackPrompt(game, pos, interaction)
         elif kind == "wolfPackReroll":
@@ -1638,9 +1979,13 @@ class Combat:
             banks[color] = max(0, banks.get(color, 0) - 1)
             roll = random.randint(1, 6)
             if roll == 6:
-                state["sixes"][miss[0]] = state["sixes"].get(miss[0], 0) + 1
+                state["sixes"].setdefault(miss[0], []).append(miss[3])
             damage = Combat.translateColorToDamage(miss[3], roll) + miss[7]
             save()
+            await interaction.channel.send(
+                f"{player['player_name']} used Wolf Pack to reroll the"
+                f" {Combat.translateShipAbrToName(miss[0])} miss:"
+                f" {Combat.die_face(interaction, miss[3], roll)}.")
             await targets_for(roll, miss[4], damage, miss[3], miss[5], miss[6], miss[7])
         elif kind == "wolfPackTarget":
             pending = state.get("pendingHit")
@@ -1699,14 +2044,15 @@ class Combat:
             emojiName = f"dice_{Combat.translateColorToName(die)}_{random_number}"
             matching_emojis = ([Emoji._app[emojiName]] if emojiName in Emoji._app
                                else [e for e in interaction.guild.emojis if e.name == emojiName])
-            msg += str(num) + " "
             if len(matching_emojis) > 0:
                 msg2 += str(matching_emojis[0]) + " "
+            else:
+                msg += str(num) + " "
             dieNums.append([random_number, Combat.translateColorToDamage(die, random_number), die])
 
         if computerVal > 0:
-            msg += f"\nThis ship type has a +{str(computerVal)} computer."
-        await interaction.channel.send(msg + msg2)
+            msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal)
+        await Combat.sendCombatReports(interaction.channel, [msg + msg2])
 
         oldNumPeeps = len(Combat.findPlayersInTile(game, pos))
         for die in dieNums:
@@ -1744,6 +2090,9 @@ class Combat:
                 pendingDice = game.gamestate["board"][pos]["pendingRiftDice"]
                 shipType = pendingDice.pop(dieId)
                 game.update()
+                if await Combat.offerRiftNineLives(game, interaction, pos, colorOrAI, player_ships,
+                                                   speed, dieNum, dieDam, int(dieId)):
+                    break
                 if all([player is not None,
                                         FactionData.has(player, "reroll_dice_with_colony_ships"),
                                         player["colony_ships"] > 0,
@@ -1784,8 +2133,12 @@ class Combat:
                     game.update()
                 if dieNum > 3:
                     hittableShips = Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, player_ships,
-                                                                        6, computerVal, pos, 3, ignoreShields)
-            if len(hittableShips) > 0:
+                                                                        6, computerVal, pos, speed, ignoreShields)
+            if hittableShips and speed == 1000:
+                await interaction.channel.send(
+                    f"{interaction.user.name}, choose what population to hit with the die that rolled a {dieNum}.",
+                    view=Combat.getPopulationTargetView(colorOrAI, pos, hittableShips))
+            elif hittableShips:
                 nineLives = Combat.nine_lives_target(game, pos, colorOrAI, hittableShips)
                 if (dieColor != "pink" and nineLives
                         and oldNumPeeps == len(Combat.findPlayersInTile(game, pos))):
@@ -1796,28 +2149,12 @@ class Combat:
                         "split": False, "shielded": False, "shipType": shipType})
                     await interaction.message.edit(view=None)
                     return
-                if len(hittableShips) > 1:
-                    if colorOrAI != "ai":
-                        msg = (f"{interaction.user.mention}, choose which ship to hit"
-                               f" with the die that rolled a {dieNum}. You will deal {dieDam} damage. "
-                               "The bot has calculated that you can hit these ships.")
-                        view = View()
-                        for ship in hittableShips:
-                            label, emoji = Combat.getTargetButton(game, pos, ship)
-                            buttonID = f"FCID{colorOrAI}_assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}"
-                            view.add_item(Button(label=label, emoji=emoji, style=discord.ButtonStyle.red, custom_id=buttonID))
-                        asyncio.create_task(interaction.channel.send(msg, view=view))
-                        hitsToAssign = 1
-                        if "unresolvedHits" in game.gamestate["board"][pos]:
-                            hitsToAssign = game.gamestate["board"][pos]["unresolvedHits"] + 1
-                        game.setUnresolvedHits(hitsToAssign, pos)
-                else:
-                    ship = hittableShips[0]
-                    buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}"
-                    await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=dieColor == "pink")
+                await Combat.offerHitPrompt(game, interaction, pos, colorOrAI, hittableShips,
+                                            dieNum, dieDam, deferEnd=dieColor == "pink")
         if colorDie == "pink" and shipType not in game.gamestate["board"][pos]["pendingRiftDice"].values():
             await Combat.resolvePendingRiftBackfire(game, colorOrAI, interaction, pos, shipType, deferEnd=True)
-            if game.gamestate["board"][pos].get("unresolvedHits", 0) == 0:
+            if (game.gamestate["board"][pos].get("unresolvedHits", 0) == 0
+                    and (speed != 1000 or oldNumPeeps != len(Combat.findPlayersInTile(game, pos)))):
                 await Combat.checkCombatEnd(game, interaction, pos, oldNumPeeps)
         await interaction.message.delete()
 
@@ -1828,7 +2165,7 @@ class Combat:
         oldShipVal = 0
         ableToKillSomething = False
         for option in hittableShips:
-            damageOnShip = game.gamestate["board"][pos].get("damage_tracker", {}).get(option, 0)
+            damageOnShip = game.ship_damage(pos, option)
             shipType = option.split("-")[1]
             shipOwner = option.split("-")[0]
             player = game.get_player_from_color(shipOwner)
@@ -1849,14 +2186,9 @@ class Combat:
     @staticmethod
     def nine_lives_target(game: GamestateHelper, pos: str, colorOrAI: str, hittableShips):
         """The Hegemony defender whose ship this attacking die could hit, or None."""
-        tile = game.gamestate["board"][pos]
-        attacker = Combat.sideOf(tile.get("attacker"))
-        defender = Combat.sideOf(tile.get("defender"))
-        if colorOrAI not in attacker:
-            return None
         for ship in hittableShips:
             owner = ship.split("-")[0]
-            if owner == "ai" or owner not in defender:
+            if owner == "ai":
                 continue
             player = game.getPlayerObjectFromColor(owner)
             if FactionData.has(player, "nine_lives") and player["colony_ships"] > 0:
@@ -1892,6 +2224,8 @@ class Combat:
         if (tile.get("lyraRerollPending") or tile.get("nineLivesPending")
                 or tile.get("unresolvedHits", 0)):
             return
+        if tile.get("currentSpeed") == 1000:
+            return
         if len(Combat.findPlayersInTile(game, pos)) != old_length:
             await Combat.checkCombatEnd(game, interaction, pos, old_length)
         else:
@@ -1918,17 +2252,20 @@ class Combat:
         game.update_player(player_helper)
         dieNum = random.randint(1, 6)
         hits = Combat.die_damage(game, roller, entry["dieColor"], dieNum,
-                                 entry["damageBonus"], entry["split"])
-        if entry["shielded"]:
-            hits = [Carapace.weapon_damage(game, pos, roller, entry["shipType"], damage)
-                    for damage in hits]
+                                 entry["damageBonus"], entry["split"], entry["shielded"])
         await interaction.channel.send(
             f"{interaction.user.mention} rerolled a {entry['dieColor']} die with a colony ship:"
             f" the die is rerolled into a {dieNum}.")
         hittable = Combat.getOpponentUnitsThatCanBeHit(
             game, roller, tile["player_ships"][:], dieNum, entry["computer"], pos,
             entry["speed"], entry["ignore"])
-        if hittable:
+        if hittable and entry["speed"] == 1000:
+            for _damage in hits:
+                await interaction.channel.send(
+                    f"{interaction.user.name}, choose what population to hit"
+                    f" with the die that rolled a {dieNum}.",
+                    view=Combat.getPopulationTargetView(roller, pos, hittable))
+        elif hittable:
             nineLives = Combat.nine_lives_target(game, pos, roller, hittable)
             if nineLives:
                 await Combat.offerNineLives(game, interaction, pos, nineLives, {
@@ -1968,13 +2305,27 @@ class Combat:
                                              len(Combat.findPlayersInTile(game, pos)))
 
     @staticmethod
+    async def offerRiftNineLives(game, interaction, pos, roller, ships, speed, face, damage, counter):
+        if face <= 3 or speed == 1000:
+            return False
+        targets = Combat.getOpponentUnitsThatCanBeHit(game, roller, ships, 6, 0, pos, speed)
+        defender = Combat.nine_lives_target(game, pos, roller, targets)
+        if not defender:
+            return False
+        await Combat.offerNineLives(game, interaction, pos, defender, {
+            "roller": roller, "computer": 0, "speed": speed, "dieNum": face,
+            "hits": [damage], "dieColor": "pink", "counter": counter, "ignore": False,
+            "damageBonus": 0, "split": False, "shielded": False})
+        return True
+
+    @staticmethod
     async def offerNineLives(game: GamestateHelper, interaction: discord.Interaction, pos: str,
                              defender: str, entry: dict):
         """Hegemony: let their defender flip a colony ship before this die's hit is assigned."""
         tile = game.gamestate["board"][pos]
         token = tile.get("nineLivesToken", 0) + 1
         tile["nineLivesToken"] = token
-        tile.setdefault("nineLivesPending", []).append({"token": token, **entry})
+        tile.setdefault("nineLivesPending", []).append({**entry, "token": token})
         tile.setdefault("nineLivesOldLength", len(Combat.findPlayersInTile(game, pos)))
         game.update()
         player = game.getPlayerObjectFromColor(defender)
@@ -1985,7 +2336,9 @@ class Combat:
                              custom_id=f"FCID{defender}_nineLives_{pos}_pass_{token}"))
         await interaction.channel.send(
             f"{player['player_name']}, Nine Lives: flip a Colony Ship to make the attacker reroll the"
-            f" {entry['dieColor']} die that rolled a {entry['dieNum']}?", view=view)
+            f" {entry['dieColor']} die that rolled a"
+            f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])}?"
+            f" Colony Ships available: {player['colony_ships']}.", view=view)
 
     @staticmethod
     async def resolveNineLives(game: GamestateHelper, player_helper: PlayerHelper,
@@ -2003,26 +2356,29 @@ class Combat:
         dieNum, hits = entry["dieNum"], list(entry["hits"])
         if mode == "reroll":
             if player_helper is None or player_helper.adjust_colony_ships(1) is False:
-                await interaction.followup.send(
-                    f"{interaction.user.mention}, you have no colony ships left to reroll with.",
-                    ephemeral=True)
+                await interaction.channel.send(
+                    f"{interaction.user.mention}, Nine Lives: no colony ships remain; the original die stands.")
                 mode = "pass"
             else:
                 game.update_player(player_helper)
                 dieNum = random.randint(1, 6)
                 hits = Combat.die_damage(game, entry["roller"], entry["dieColor"], dieNum,
-                                         entry["damageBonus"], entry["split"])
-                if entry["shielded"]:
-                    hits = [Carapace.weapon_damage(game, pos, entry["roller"], entry["shipType"],
-                                                   damage) for damage in hits]
+                                         entry["damageBonus"], entry["split"], entry["shielded"])
                 await interaction.channel.send(
-                    f"{interaction.user.mention} flipped a Colony Ship for Nine Lives: the die is"
-                    f" rerolled into a {dieNum}.")
+                    f"{interaction.user.mention} flipped a Colony Ship for Nine Lives: the die that rolled"
+                    f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])} is rerolled into a"
+                    f" {Combat.die_face(interaction, entry['dieColor'], dieNum)}.")
+        rift = entry["dieColor"] == "pink"
+        hit_face = (6 if dieNum > 3 else 1) if rift else dieNum
         hittable = Combat.getOpponentUnitsThatCanBeHit(
-            game, entry["roller"], tile["player_ships"][:], dieNum, entry["computer"],
+            game, entry["roller"], tile["player_ships"][:], hit_face, entry["computer"],
             pos, entry["speed"], entry["ignore"])
         game.update()
-        if hittable:
+        defender = Combat.nine_lives_target(game, pos, entry["roller"], hittable) if mode == "reroll" else None
+        if defender:
+            await Combat.offerNineLives(game, interaction, pos, defender,
+                                        {**entry, "dieNum": dieNum, "hits": hits})
+        elif hittable:
             if entry["roller"] == "ai":
                 ship = hittable[0] if len(hittable) == 1 else Combat.ai_target(game, pos, hittable, hits[0])
                 await Combat.assignHitTo(game, f"assignHitTo_{pos}_ai_{ship}_{dieNum}_{hits[0]}",
@@ -2031,7 +2387,7 @@ class Combat:
                 for index, damage in enumerate(hits):
                     ships = game.gamestate["board"][pos]["player_ships"][:]
                     targets = Combat.getOpponentUnitsThatCanBeHit(
-                        game, entry["roller"], ships, dieNum, entry["computer"],
+                        game, entry["roller"], ships, hit_face, entry["computer"],
                         pos, entry["speed"], entry["ignore"])
                     if not targets:
                         break
@@ -2046,12 +2402,19 @@ class Combat:
                 await Combat.offerLyraReroll(game, interaction, pos, entry)
             else:
                 await interaction.channel.send("The rerolled die misses.")
+        if rift and not defender and dieNum in (1, 6):
+            backfire = tile.setdefault("nineLivesRiftBackfire", {})
+            roller = entry["roller"]
+            backfire[roller] = backfire.get(roller, 0) + 1
         game.update()
         if not pending:
+            for roller, damage in tile.pop("nineLivesRiftBackfire", {}).items():
+                await Combat.applyRiftBackfire(game, roller, interaction, pos, damage, deferEnd=True)
             old_length = tile.pop("nineLivesOldLength", len(Combat.findPlayersInTile(game, pos)))
             if len(Combat.findPlayersInTile(game, pos)) != old_length:
                 await Combat.checkCombatEnd(game, interaction, pos, old_length)
-            elif not tile.get("unresolvedHits", 0) and not tile.get("lyraRerollPending"):
+            elif (not tile.get("unresolvedHits", 0) and not tile.get("lyraRerollPending")
+                  and not tile.get("pendingRiftDice")):
                 await Combat.promptNextSpeed(game, pos, interaction.channel, True)
             game.update()
         await interaction.message.edit(view=None)
@@ -2070,7 +2433,8 @@ class Combat:
         if (cube.replace("adv", "") in ("money", "science", "material", "orbital", "disc")
                 and PlayerHelper.capture_wraith_soul(player, game.gamestate["board"][pos])):
             game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
-            await interaction.channel.send(f"{player['player_name']} captured a soul from the destroyed sector.")
+            await interaction.channel.send(
+                PlayerHelper.wraith_soul_message(player, game.get_tile_label(pos)))
         await interaction.message.delete()
         if len(PopulationButtons.findFullPopulation(game, pos)) == 0:
             game.remove_control(owner, pos)
@@ -2091,16 +2455,19 @@ class Combat:
                 playerObj = game.getPlayerObjectFromColor(playerColor)
                 if FactionData.has(playerObj, "regenerative_hull"):
                     # Heal every ship that still has a repair part, unless this pairing includes the Ancients.
-                    if not ("ai" in players and any("anc" in ship for ship in ships)):
+                    tile = game.gamestate["board"][pos]
+                    if not ("ai" in players and (tile.get("ancientDestroyedInPairing")
+                                                 or any(ship.startswith("ai-anc") for ship in ships))):
                         repaired = 0
                         player = game.get_player_from_color(playerColor)
                         for ship in Combat.getCombatantShipsBySpeed(game, playerColor, ships, pos):
                             shipModel = PlayerShip(game.gamestate["players"][player], ship[1])
                             shipName = playerColor + "-" + ship[1]
-                            if shipModel.repair > 0 and game.gamestate["board"][pos].get(
-                                    "damage_tracker", {}).get(shipName, 0) > 0:
-                                game.repair_damage(shipName, pos)
-                                repaired += 1
+                            if shipModel.repair > 0:
+                                for target in game.damage_targets(pos, shipName):
+                                    if game.ship_damage(pos, target) > 0:
+                                        game.repair_damage(target, pos)
+                                        repaired += 1
                         if repaired:
                             await channel.send(f"{playerObj['player_name']} repaired {repaired} damage"
                                                " with Regenerative Hull.")
@@ -2109,16 +2476,22 @@ class Combat:
                     player = game.get_player_from_color(playerColor)
                     shipModel = PlayerShip(game.gamestate["players"][player], ship[1])
                     shipName = playerColor + "-" + ship[1]
-                    if shipModel.repair > 0 and shipName in game.gamestate["board"][pos].get("damage_tracker", []):
-                        if game.gamestate["board"][pos]["damage_tracker"][shipName] > 0:
-                            game.repair_damage(shipName, pos)
-                            message = (f"{game.gamestate['players'][player]['player_name']} repaired 1 damage"
-                                       f" on their {Combat.translateShipAbrToName(ship[1])} using a morph shield.")
-                            await channel.send(message)
-                            break
+                    if shipModel.repair > 0 and game.ship_damage(pos, shipName) > 0:
+                        game.repair_damage(shipName, pos)
+                        message = (f"{game.gamestate['players'][player]['player_name']} repaired 1 damage"
+                                   f" on their {Combat.translateShipAbrToName(ship[1])} using a morph shield.")
+                        await channel.send(message)
+                        break
 
     @staticmethod
-    async def refreshCombatPrompt(game: GamestateHelper, pos: str, channel):
+    def pairingStillPresent(game: GamestateHelper, pos: str):
+        tile = game.gamestate["board"][pos]
+        present = set(Combat.findPlayersInTile(game, pos))
+        return all(present.intersection(Combat.sideOf(tile.get(side))) for side in ("attacker", "defender"))
+
+    @staticmethod
+    async def refreshCombatPrompt(game: GamestateHelper, pos: str, channel, restart: bool = False):
+        await Combat.reofferReputation(game, pos, channel)
         tile = game.gamestate["board"][pos]
         if len(Combat.currentPairing(game, pos)) != 2 or Combat.isDracoAgainstAncients(game, pos):
             await channel.send("There is no active combat at that position.")
@@ -2131,75 +2504,90 @@ class Combat:
             await channel.send("Resolve the pending hits and Rift Cannon effects before rolling again.")
             return
         if (tile.get("wolfPack") or tile.get("pendingWolfPack") or tile.get("ghostsRetreatPending")
+                or tile.get("carapacePendingMissiles")
                 or Combat.has_pending_nine_lives(game, pos) or tile.get("lyraRerollPending")
                 or any(not tile.get("phaseModuleReady", {}).get(color)
                        for color in tile.get("phaseModuleColors", []))):
             await channel.send("Resolve the pending faction ability choices before rolling again.")
             return
-        await Combat.promptNextSpeed(game, pos, channel, False, repeat=True)
+        if restart or not Combat.pairingStillPresent(game, pos):
+            await Combat.startCombat(game, channel, pos)
+            return
+        pending = (tile.get("currentSpeed"), tile.get("currentRoller"))
+        speeds = Combat.getBothCombatantShipsBySpeed(
+            game, Combat.sideOf(tile["defender"]), Combat.sideOf(tile["attacker"]), tile["player_ships"], pos)
+        repeat = pending in speeds and list(pending) not in tile.get("rolledSteps", [])
+        await Combat.promptNextSpeed(game, pos, channel, False, repeat=repeat)
 
     @staticmethod
-    async def promptNextSpeed(game: GamestateHelper, pos: str, channel, update: bool, repeat: bool = False):
-        if len(Combat.currentPairing(game, pos)) != 2:
-            return
-        if Combat.technoMagicPending(game, pos):
-            return
+    def nextInitiative(game: GamestateHelper, pos: str, repeat: bool = False):
+        """(speed, owner) of the next salvo. (None, None) when nobody can roll.
+        Wrapping into a new round is reported so Morph Shields can repair."""
         tile = game.gamestate["board"][pos]
-        if tile.get("phaseModuleColors") and not tile.get("phaseModulePrompted"):
-            return
-        if (Carapace.has_pending_missiles(game, pos) or Combat.has_pending_nine_lives(game, pos)
-                or game.gamestate["board"].get(pos, {}).get("lyraRerollPending")):
-            return
-        currentSpeed = None
-        if "currentSpeed" in game.gamestate["board"][pos]:
-            currentSpeed = game.gamestate["board"][pos]["currentSpeed"]
-        currentRoller = None
-        if "currentRoller" in game.gamestate["board"][pos]:
-            currentRoller = game.gamestate["board"][pos]["currentRoller"]
-        attacker = Combat.sideOf(game.gamestate["board"][pos]["attacker"])
-        defender = Combat.sideOf(game.gamestate["board"][pos]["defender"])
-        ships = game.gamestate["board"][pos]["player_ships"]
-        sortedSpeeds = Combat.getBothCombatantShipsBySpeed(game, defender, attacker, ships, pos)
+        currentSpeed = tile.get("currentSpeed")
+        currentRoller = tile.get("currentRoller")
+        attacker = Combat.sideOf(tile.get("attacker"))
+        defender = Combat.sideOf(tile.get("defender"))
+        sortedSpeeds = Combat.getBothCombatantShipsBySpeed(
+            game, defender, attacker, tile["player_ships"], pos)
 
-        nextPair = Combat.nextSpeedPair(sortedSpeeds, currentSpeed, currentRoller)
-        phase = game.gamestate["board"][pos].get("firstShotPhase")
+        phase = tile.get("firstShotPhase")
         if phase is not None and not repeat:
-            firstShotSide = game.gamestate["board"][pos].get("firstShotSide") or []
+            firstShotSide = tile.get("firstShotSide") or []
             phaseSpeeds = [pair for pair in sortedSpeeds
                            if (pair[1] in firstShotSide) == (phase == "kurita")]
             nextPair = Combat.nextSpeedPair(phaseSpeeds, currentSpeed, currentRoller)
             if nextPair is None:
                 # The delayed side only starts after the other side's whole first pass.
-                game.gamestate["board"][pos]["firstShotPhase"] = (
-                    "kurita" if phase == "opponent" else None)
+                tile["firstShotPhase"] = "kurita" if phase == "opponent" else None
                 game.setCurrentRoller(None, pos)
                 game.setCurrentSpeed(None, pos)
-                currentSpeed = currentRoller = None
-                if game.gamestate["board"][pos]["firstShotPhase"] == "kurita":
+                if tile["firstShotPhase"] == "kurita":
                     nextPair = next((pair for pair in sortedSpeeds if pair[1] in firstShotSide), None)
-        if (nextPair is None and not repeat
-                and game.gamestate["board"][pos].get("firstShotPhase") is None):
+        elif repeat and currentSpeed is not None and currentRoller is not None:
+            nextPair = (currentSpeed, currentRoller)
+        else:
+            nextPair = Combat.nextSpeedPair(sortedSpeeds, currentSpeed, currentRoller)
+        if nextPair is None and not repeat and tile.get("firstShotPhase") is None:
             # a fresh engagement round: Pounce only applies in the first one
-            game.gamestate["board"][pos]["engagementRound"] = (
-                game.gamestate["board"][pos].get("engagementRound", 1) + 1)
-            game.gamestate["board"][pos].pop("pounceRound", None)
-        nextSpeed = -20
-        nextOwner = ""
-        if repeat and currentSpeed is not None and currentRoller is not None:
-            nextSpeed, nextOwner = currentSpeed, currentRoller
-        elif nextPair is not None:
-            nextSpeed, nextOwner = nextPair
-        if nextSpeed == -20 or (currentSpeed is not None and currentSpeed > 90 and 0 <= nextSpeed < 90):
-            # Wolf Pack saved rerolls only last for the engagement round they were earned in
-            game.gamestate["board"][pos].pop("wolfPackRerolls", None)
-        if nextSpeed == -20:
-            await Combat.checkForMorphShield(game, pos, channel, ships, list(attacker) + list(defender))
-            await Carapace.offer(game, channel, pos)
+            tile["engagementRound"] = tile.get("engagementRound", 1) + 1
+            tile.pop("pounceRound", None)
+        nextSpeed, nextOwner = nextPair if nextPair is not None else (-20, "")
+        wrapped = nextSpeed == -20
+        if wrapped:
+            tile.pop("rolledSteps", None)
             for speed, owner in sortedSpeeds:
                 if speed < 90:
                     nextSpeed = speed
                     nextOwner = owner
                     break
+        if not nextOwner:
+            return None, None, wrapped
+        return nextSpeed, nextOwner, wrapped
+
+    @staticmethod
+    async def promptNextSpeed(game: GamestateHelper, pos: str, channel, update: bool, repeat: bool = False):
+        if len(Combat.currentPairing(game, pos)) != 2:
+            return
+        tile = game.gamestate["board"].get(pos, {})
+        if (Carapace.has_pending_missiles(game, pos) or Combat.has_pending_nine_lives(game, pos)
+                or tile.get("lyraRerollPending") or Combat.technoMagicPending(game, pos)
+                or (tile.get("phaseModuleColors") and not tile.get("phaseModulePrompted"))):
+            return
+        if (game.game_id, pos) in AUTO_ROLLING:
+            return
+        attacker = Combat.sideOf(game.gamestate["board"][pos]["attacker"])
+        defender = Combat.sideOf(game.gamestate["board"][pos]["defender"])
+        ships = game.gamestate["board"][pos]["player_ships"]
+        nextSpeed, nextOwner, wrapped = Combat.nextInitiative(game, pos, repeat)
+        if wrapped:
+            # Wolf Pack saved rerolls only last for the engagement round they were earned in
+            game.gamestate["board"][pos].pop("wolfPackRerolls", None)
+        if wrapped:
+            await Combat.checkForMorphShield(game, pos, channel, ships, list(attacker) + list(defender))
+            await Carapace.offer(game, channel, pos)
+        if nextOwner is None:
+            return
         view = View()
         checker = ""
         if update:
@@ -2211,12 +2599,12 @@ class Combat:
         initiative = f"Initiative {nextSpeed}"
         if nextSpeed > 90:
             initiative = "Initiative " + str(nextSpeed-99)+" missiles"
-        spine_modes = False
+        spine_options = []
         if nextOwner not in ("", "ai") and nextSpeed < 99:
             playerObj = game.getPlayerObjectFromColor(nextOwner)
-            spine_modes = FactionData.has(playerObj, "spine_cannons") and any(
-                speed2 == nextSpeed and len(PlayerHelper.get_spine_cannon_slots(playerObj, shipType)) > 1
-                for speed2, shipType, _count in Combat.getCombatantShipsBySpeed(game, nextOwner, ships, pos))
+            if FactionData.has(playerObj, "spine_cannons"):
+                spine_options = Combat.spine_mode_options(game, nextOwner, pos, nextSpeed)
+        spine_modes = bool(spine_options)
 
         if [nextSpeed, nextOwner] in game.getRetreatingUnits(pos):
             checker = "FCID" + nextOwner + "_"
@@ -2235,16 +2623,21 @@ class Combat:
                 checker = "FCID" + nextOwner + "_"
                 playerObj = game.getPlayerObjectFromColor(nextOwner)
                 msg = f"{playerObj['player_name']}, it is your turn to roll your ships with {initiative}. "
+                if Combat.solitary_hunter_bonus(game, pos, nextOwner):
+                    msg += "Solitary Hunter: +1 Initiative and +1 to Hit while this is your only ship. "
 
                 if spine_modes:
-                    view.add_item(Button(label=f"Roll {initiative} (+X to Hit)", style=discord.ButtonStyle.green,
+                    bonuses = {bonus for _ship, _gun, bonus in spine_options}
+                    tag = f"+{bonuses.pop()}" if len(bonuses) == 1 else "+X"
+                    view.add_item(Button(label=f"Roll {initiative} ({tag} to Hit)", style=discord.ButtonStyle.green,
                                          custom_id=(f"{checker}rollDice_{pos}_{nextOwner}_{str(nextSpeed)}"
                                                     "_deleteMsg_spinehit")))
-                    view.add_item(Button(label=f"Roll {initiative} (+X Damage)", style=discord.ButtonStyle.green,
+                    view.add_item(Button(label=f"Roll {initiative} ({tag} Damage)", style=discord.ButtonStyle.green,
                                          custom_id=(f"{checker}rollDice_{pos}_{nextOwner}_{str(nextSpeed)}"
                                                     "_deleteMsg_spinedmg")))
-                    msg += ("Your Spine Cannon augment weapons can add to hit or damage this roll. "
-                            "Choose the mode before rolling. ")
+                    listing = ", ".join(f"{ship} {gun} +{bonus}" for ship, gun, bonus in spine_options)
+                    msg += (f"Spine Cannon augments this roll: {listing}. The value is the augment"
+                            " gun's damage; choose +Hit or +Damage before rolling. ")
                 else:
                     view.add_item(Button(label=f"Roll {initiative} Ships", style=discord.ButtonStyle.green,
                                          custom_id=(f"{checker}rollDice_{pos}_{nextOwner}_{str(nextSpeed)}"
@@ -2299,6 +2692,8 @@ class Combat:
         game.removeCertainRetreatingUnits((int(speed), colorOrAI), pos)
         tile_map = game.gamestate["board"]
         player_ships = tile_map[pos]["player_ships"][:]
+        # fixed before any ship leaves, or the last Hegemony ship gains +1 and stays behind
+        solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
         for ship in player_ships:
             if colorOrAI in ship and "orb" not in ship and "mon" not in ship and "sb" not in ship:
                 shiptype = ship.split("-")[1]
@@ -2306,10 +2701,9 @@ class Combat:
                 shipM = PlayerShip(game.gamestate["players"][player], shiptype)
                 if (shipM.speed + Combat.phase_mode(
                         game, colorOrAI, pos, Combat.translateShipAbrToName(shiptype)).get("speed", 0)
-                        + Combat.solitary_hunter_bonus(game, pos, colorOrAI)
+                        + solitary
                         == int(speed)):
-                    game.remove_units([ship], pos)
-                    game.add_units([ship], destination)
+                    game.move_unit(ship, pos, destination)
         if playerObj is None:
             playerObj = game.getPlayerObjectFromColor(colorOrAI)
         await interaction.message.delete()
@@ -2473,7 +2867,7 @@ class Combat:
         tile = game.gamestate["board"][pos]
         colors = []
         for color in Combat.sideOf(tile.get("attacker")) + Combat.sideOf(tile.get("defender")):
-            if color and color != "ai" and game.getPlayerObjectFromColor(color)["name"] == "Techno-Mages":
+            if color and color != "ai" and FactionData.has(game.getPlayerObjectFromColor(color), "techno_magic"):
                 colors.append(color)
         if not colors:
             return False
@@ -2482,11 +2876,10 @@ class Combat:
         game.update()
         for color in colors:
             player = game.getPlayerObjectFromColor(color)
-            view = UpgradeButtons.getTechnoMagicView(game, player, pos)
-            if len(view.children):
-                await channel.send(f"{player['player_name']}, Techno-Magic lets you temporarily Upgrade 1 on each"
-                                   " ship blueprint for this combat. The new parts are removed when the battle"
-                                   " ends. You may not remove ship parts or place Ancient ship parts.", view=view)
+            await channel.send(f"{player['player_name']}, Techno-Magic lets you temporarily Upgrade 1 on each"
+                               " ship blueprint for this combat. The new parts are removed when the battle"
+                               " ends. You may not remove ship parts or place Ancient ship parts.",
+                               view=UpgradeButtons.getTechnoMagicView(game, player, pos))
         return True
 
     @staticmethod
@@ -2550,9 +2943,38 @@ class Combat:
                 game.update()
 
     @staticmethod
+    def spine_mode_options(game: GamestateHelper, color: str, pos: str, speed: int):
+        """The Spine Cannon ships firing at this initiative and the bonus each augment gives."""
+        player = game.get_player_from_color(color)
+        with open("data/parts.json", "r") as part_file:
+            part_data = json.load(part_file)
+        options = []
+        for speed2, ship_type, _count in Combat.getCombatantShipsBySpeed(
+                game, color, game.gamestate["board"][pos].get("player_ships", []), pos):
+            if speed2 != speed:
+                continue
+            ship = PlayerShip(game.gamestate["players"][player], ship_type)
+            augment = ship.spine_augment()
+            if not augment:
+                continue
+            gun = part_data.get(ship.ship_parts[augment[0]], {}).get("name", ship.ship_parts[augment[0]])
+            options.append((Combat.translateShipAbrToName(ship_type), gun,
+                            Combat.translateColorToDamage(augment[2], 6)))
+        return options
+
+    @staticmethod
+    def part_name(part_id: str):
+        with open("data/parts.json", "r") as part_file:
+            return json.load(part_file).get(part_id, {}).get("name", part_id)
+
+    @staticmethod
     def phase_option_cost(mode):
-        return sum(cost for option, (_label, cost) in Combat.PHASE_OPTIONS.items()
-                   if mode.get(option))
+        """The printed 2-Power line buys Neutron Bombs and +2 Initiative together."""
+        cost = sum(price for option, (_label, price) in Combat.PHASE_OPTIONS.items()
+                   if mode.get(option) and option not in ("speed", "planets"))
+        if mode.get("speed") or mode.get("planets"):
+            cost += 2
+        return cost
 
     @staticmethod
     def phase_ship_types(game: GamestateHelper, color: str, pos: str):
@@ -2584,9 +3006,15 @@ class Combat:
                              custom_id=f"FCID{color}_phaseModuleDone_{pos}_{color}"))
         view.add_item(Button(label="Clear All & Start Combat", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{color}_phaseModuleNone_{pos}_{color}"))
+        power = ", ".join(f"{ship_type.capitalize()} {max(0, PlayerShip(player, ship_type).energy)}"
+                          for ship_type in types)
         content = (f"{player['player_name']}, declare Phase Module options for this combat. "
+                   f"Blueprint power: {power}. "
+                   "Options: +1 to Hit (1), +1 Shield (1), +2 Initiative (2), "
+                   "Neutron Bombs (2, needs the technology), Ignore Shields (3). "
+                   "Neutron Bombs and +2 Initiative cost 2 power together. "
                    f"Each blueprint includes +{player.get('wraithSouls', 0)} permanent offboard power. "
-                   "Options use available blueprint energy. Cloaking Device is always on.")
+                   "Cloaking Device is always on.")
         return content, view
 
     @staticmethod
@@ -2607,10 +3035,25 @@ class Combat:
                              custom_id=f"FCID{color}_phaseModuleReset_{pos}_{color}_{ship_type}"))
         view.add_item(Button(label="Back", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{color}_phaseModuleBack_{pos}_{color}"))
+        remaining = max(0, PlayerShip(player, ship_type).energy - mode.get("cost", 0))
         content = (f"{player['player_name']}, {ship_type.capitalize()}: "
-                   f"{max(0, PlayerShip(player, ship_type).energy)} unused blueprint energy; "
+                   f"{remaining} unused blueprint energy; "
                    f"Declared: {mode.get('cost', 0)} power.")
         return content, view
+
+    @staticmethod
+    def phase_declaration_summary(game: GamestateHelper, color: str, pos: str):
+        """The options one player declared for each blueprint, for the whole table to read."""
+        modes = game.gamestate["board"].get(pos, {}).get("phaseModes", {}).get(color, {})
+        if not modes:
+            return "No options were declared, so only the Cloaking Device applies."
+        declared = "; ".join(
+            f"{ship_type.capitalize()}: "
+            + ", ".join(label for option, (label, _cost) in Combat.PHASE_OPTIONS.items()
+                        if mode.get(option))
+            + f" ({mode.get('cost', 0)} power)"
+            for ship_type, mode in modes.items())
+        return f"{declared}. Cloaking Device is always on."
 
     @staticmethod
     async def offerPhaseModule(game: GamestateHelper, channel, pos: str):
@@ -2733,8 +3176,10 @@ class Combat:
             return
         ready[color] = True
         game.update()
-        await interaction.message.edit(content=f"{player['player_name']} has finished declaring Phase Module options.",
-                                       view=None)
+        await interaction.message.edit(
+            content=(f"{player['player_name']} has finished declaring Phase Module options. "
+                     f"{Combat.phase_declaration_summary(game, color, pos)}"),
+            view=None)
         if (all(ready.get(color2) for color2 in colors)
                 and not tile.get("phaseModulePrompted")):
             tile["phaseModulePrompted"] = True
@@ -2749,50 +3194,54 @@ class Combat:
         return tile.get("disctile", 0) != 0 and "anc" not in Combat.findShipTypesInTile(game, pos)
 
     @staticmethod
-    async def offerDiscoveryTile(game: GamestateHelper, channel, pos: str, color: str):
+    def discoveryClaimant(game: GamestateHelper, pos: str):
+        """FAQ: the player who Controls the sector takes the claimable Discovery Tile;
+        with nobody in control the first player with a Ship there takes it (allies in
+        entry order). None when the tile has no eligible taker."""
+        tile = game.gamestate["board"].get(pos, {})
+        if not Combat.discoveryTileClaimable(game, pos):
+            return None
+        owner = tile.get("owner", 0)
+        if owner != 0 and owner != "ai":
+            return owner
+        players = [color for color in Combat.findPlayersInTile(game, pos) if color != "ai"]
+        if not players or len(Combat.findSidesInTile(game, pos)) > 1:
+            return None
+        entryOrder = game.getEntryOrder(pos)
+        players.sort(key=lambda color: entryOrder.index(color) if color in entryOrder else len(entryOrder))
+        return players[0]
+
+    @staticmethod
+    def pendingDiscoveryClaims(game: GamestateHelper):
+        """Claimable Discovery Tiles nobody has picked up yet: the round cannot end."""
+        return [pos for pos in game.gamestate["board"] if Combat.discoveryClaimant(game, pos) is not None]
+
+    @staticmethod
+    async def offerDiscoveryTile(game: GamestateHelper, channel, pos: str, color: str, force=False):
+        offered = game.gamestate.setdefault("discoveryOffers", {})
+        if offered.get(pos) == color and not force:
+            return
         player = game.getPlayerObjectFromColor(color)
         view = View()
         view.add_item(Button(label="Explore Discovery Tile", style=discord.ButtonStyle.green,
                              custom_id=f"FCID{color}_exploreDiscoveryTile_{pos}_deleteMsg"))
         await channel.send(f"{player['player_name']}, you may explore the discovery tile.", view=view)
+        offered[pos] = color
+        game.update()
 
     @staticmethod
-    async def settleDiscoveryTiles(game: GamestateHelper, channel):
-        """FAQ: at the end of the Combat Phase the player who Controls the sector
-        takes a claimable Discovery Tile. With nobody in control, the first player
-        with a Ship there takes it (allies in entry order)."""
-        for pos, tile in game.gamestate["board"].items():
-            if not Combat.discoveryTileClaimable(game, pos):
-                continue
-            owner = tile.get("owner", 0)
-            if owner != 0 and owner != "ai":
-                color = owner
-            else:
-                players = [color for color in Combat.findPlayersInTile(game, pos) if color != "ai"]
-                if not players or len(Combat.findSidesInTile(game, pos)) > 1:
-                    continue
-                entryOrder = game.getEntryOrder(pos)
-                players.sort(key=lambda color: entryOrder.index(color) if color in entryOrder else len(entryOrder))
-                color = players[0]
-            await Combat.offerDiscoveryTile(game, channel, pos, color)
+    async def settleDiscoveryTiles(game: GamestateHelper, channel, force=False):
+        """Offer every claimable Discovery Tile to the player the FAQ gives it to."""
+        for pos in game.gamestate["board"]:
+            color = Combat.discoveryClaimant(game, pos)
+            if color is not None:
+                await Combat.offerDiscoveryTile(game, channel, pos, color, force=force)
 
     @staticmethod
     async def declareAWinner(game: GamestateHelper, interaction: discord.Interaction, pos: str):
         game.updateSaveFile()
         Combat.clearWolfPack(game, pos)
 
-        actions_channel = discord.utils.get(interaction.guild.channels, name=game.game_id + "-actions")
-        if actions_channel is not None and isinstance(actions_channel, discord.TextChannel):
-            await actions_channel.send(f"Combat in tile {pos} has concluded. "
-                                       f"There are {len(Combat.findTilesInConflict(game))} tiles left in conflict.")
-            if len(Combat.findTilesInConflict(game)) == 0:
-                role = discord.utils.get(interaction.guild.roles, name=game.game_id)
-                view = View()
-                view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
-                                     custom_id="startPopDrop"))
-                asyncio.create_task(actions_channel.send(role.mention+" Please run upkeep after all post combat events are resolved. "
-                                           "You can use this button to drop pop after taking control of a tile",
-                                           view=view))
         if "combatants" in game.gamestate["board"][pos]:
             players = game.gamestate["board"][pos]["combatants"]
         else:
@@ -2801,6 +3250,9 @@ class Combat:
         # Nebula Subsectors share a sector number, so number draws after any already queued for it
         countDraw = 1 + sum(q[0] == system for q in game.gamestate.get("queuedDraws", [])
                             + game.gamestate.get("queuedQuestions", []))
+        countDraw = max([countDraw] + [offer["order"] + 1
+                         for offer in game.gamestate.get("reputationOffers", {}).values()
+                         if offer["system"] == system])
         game.removeFromKey("tilesToResolve", int(game.gamestate["board"][pos]["sector"]))
         await Combat.revertTechnoMagic(game, interaction.channel, pos)
         Carapace.clear(game, pos)
@@ -2808,35 +3260,40 @@ class Combat:
         players = sorted(players, key=lambda color: (entry_order.index(color) if color in entry_order
                                                       else len(entry_order), players.index(color)))
         survivors = [color for color in Combat.findPlayersInTile(game, pos) if color != "ai"]
-        for playerColor in players:
-            if playerColor == "ai":
-                continue
-            player = game.getPlayerObjectFromColor(playerColor)
-            count = str(game.getReputationTilesToDraw(pos, playerColor))
-            view = View()
-            label = f"Draw {count} Reputation"
-            buttonID = (f"FCID{playerColor}_drawReputation_{count}_"
-                        f"{game.gamestate['board'][pos]['sector']}_{countDraw}_{playerColor}")
-            view.add_item(Button(label=label, style=discord.ButtonStyle.green, custom_id=buttonID))
-            label = "Decline"
-            buttonID = (f"FCID{playerColor}_dontDrawReputation_"
-                        f"{game.gamestate['board'][pos]['sector']}_{countDraw}_{playerColor}")
-            view.add_item(Button(label=label, style=discord.ButtonStyle.red, custom_id=buttonID))
-            msg = (f"{player['player_name']}, the bot believes you should draw {count} reputation tiles here. "
-                   "Click to do so or press decline if the bot messed up. "
-                   "If other battles/players need to resolve first, "
-                   "your draw will be queued after you click this button")
-            if int(count) > 0:
-                if FactionData.has(player, "honour_victorious"):
-                    side_survived = any(color == playerColor or game.areAllied(playerColor, color)
-                                        for color in survivors)
-                    game.gamestate.setdefault("battleRepAdjustments", {})[
-                        f"{system}-{countDraw}-{playerColor}"] = 1 if side_survived else -1
-                if "tilesToResolve" in game.gamestate:
-                    game.addToKey("queuedQuestions", [int(game.gamestate["board"][pos]["sector"]),
-                                                      countDraw, playerColor])
+        with game.batch_save():
+            for playerColor in players:
+                if playerColor == "ai":
+                    continue
+                player = game.getPlayerObjectFromColor(playerColor)
+                count = game.getReputationTilesToDraw(pos, playerColor)
+                if count > 0:
+                    if FactionData.has(player, "honour_victorious"):
+                        side_survived = any(color == playerColor or game.areAllied(playerColor, color)
+                                            for color in survivors)
+                        game.gamestate.setdefault("battleRepAdjustments", {})[
+                            f"{system}-{countDraw}-{playerColor}"] = 1 if side_survived else -1
+                    if "tilesToResolve" in game.gamestate:
+                        game.addToKey("queuedQuestions", [int(game.gamestate["board"][pos]["sector"]),
+                                                          countDraw, playerColor])
+                    game.gamestate.setdefault("reputationOffers", {})[f"{system}-{countDraw}-{playerColor}"] = {
+                        "position": pos, "count": count, "system": system,
+                        "order": countDraw, "color": playerColor, "answered": False}
                     countDraw += 1
-                asyncio.create_task(interaction.channel.send(msg, view=view))
+            game.update()
+        await Combat.reofferReputation(game, pos, interaction.channel)
+        actions_channel = discord.utils.get(interaction.guild.channels, name=game.game_id + "-actions")
+        if actions_channel is not None and isinstance(actions_channel, discord.TextChannel):
+            await Combat.sendCombatReports(actions_channel, [
+                f"Combat in tile {pos} has concluded. "
+                f"There are {len(Combat.findTilesInConflict(game))} tiles left in conflict."])
+            if len(Combat.findTilesInConflict(game)) == 0:
+                role = discord.utils.get(interaction.guild.roles, name=game.game_id)
+                view = View()
+                view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
+                                     custom_id="startPopDrop"))
+                asyncio.create_task(actions_channel.send(role.mention+" Please run upkeep after all post combat events are resolved. "
+                                           "You can use this button to drop pop after taking control of a tile",
+                                           view=view))
         # An Alliance wins as a side. Its members decide who drops the disc in
         # order of entry to the sector, so offer it to the earliest first.
         entryOrder = game.getCombatEntryOrder(pos)
@@ -2881,6 +3338,8 @@ class Combat:
                     view.add_item(Button(label="Destroy All Population", style=discord.ButtonStyle.green,
                                          custom_id=f"FCID{winner}_removeInfluenceFinish_{pos}_graveYard"))
                     message = f"{playerName}, you may destroy all enemy influence and population automatically."
+                    if wraithPlanets:
+                        message += " Neutron Bombs were declared (2 blueprint Power)."
                     asyncio.create_task(interaction.channel.send(message, view=view))
                     message = (f"{playerName}, you may place your influence on the"
                                " tile after destroying the enemy population.")
@@ -2931,15 +3390,16 @@ class Combat:
             return True
         elif oldLength != len(players):
             tile = game.gamestate["board"][pos]
-            attacker = Combat.sideOf(tile.get("attacker"))
-            defender = Combat.sideOf(tile.get("defender"))
-            present = set(players)
-            if not attacker or not defender or not (set(attacker) & present) or not (set(defender) & present):
+            if not Combat.pairingStillPresent(game, pos):
+                # The pairing that just ended repairs at the end of its last round.
+                await Combat.checkForMorphShield(game, pos, interaction.channel, tile["player_ships"],
+                                                 Combat.sideOf(tile.get("attacker"))
+                                                 + Combat.sideOf(tile.get("defender")))
+                await Combat.startCombat(game, interaction.channel, pos)
                 drawing = DrawHelper(game.gamestate)
                 image = await asyncio.to_thread(drawing.board_tile_image_file, pos)
                 asyncio.create_task(interaction.channel.send("Updated view",
                                                              view=Combat.getCombatButtons(game, pos), file=image))
-                await Combat.startCombat(game, interaction.channel, pos)
                 return True
             if not (tile.get("unresolvedHits", 0) > 0 or tile.get("pendingRiftDice")
                     or tile.get("carapacePendingMissiles")
@@ -2950,16 +3410,52 @@ class Combat:
         return False
 
     @staticmethod
+    def hitTargetPresent(game, pos, target):
+        ship = target.partition(":")[0]
+        ships = game.gamestate["board"][pos]["player_ships"]
+        return (ship in ships or ship + "adv" in ships) and game.ship_damage(pos, target) is not None
+
+    @staticmethod
     async def assignHitTo(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, button: bool,
                           deferEnd: bool = False, reports=None):
         pos = buttonID.split("_")[1]
         colorOrAI = buttonID.split("_")[2]
-        ship = buttonID.split("_")[3]
+        target = buttonID.split("_")[3]
+        ship = target.partition(":")[0]
         dieNum = buttonID.split("_")[4]
         dieDam = buttonID.split("_")[5]
         carapace_bypass = dieDam.endswith("!")
         dieDam = dieDam.rstrip("!")
         deferEnd = deferEnd or buttonID.endswith("_defer")
+        tile = game.gamestate["board"][pos]
+        if not Combat.hitTargetPresent(game, pos, target):
+            if not button:
+                return
+            view = View.from_message(interaction.message)
+
+            def target_present(custom_id):
+                if custom_id.startswith("FCID"):
+                    custom_id = custom_id.split("_", 1)[1]
+                return Combat.hitTargetPresent(game, pos, custom_id.split("_")[3])
+
+            for item in list(view.children):
+                if isinstance(item, discord.ui.Select):
+                    item.options = [option for option in item.options if target_present(option.value)]
+                    if item.options:
+                        continue
+                elif target_present(item.custom_id):
+                    continue
+                view.remove_item(item)
+            if view.children:
+                await interaction.message.edit(content="That ship was destroyed. Choose a remaining target for this hit.",
+                                               view=view)
+            else:
+                game.setUnresolvedHits(max(0, tile.get("unresolvedHits", 0) - 1), pos)
+                await interaction.message.delete()
+                await interaction.channel.send("This hit has no remaining eligible targets; no additional ship was destroyed.")
+                if not tile.get("unresolvedHits", 0) and len(Combat.findSidesInTile(game, pos)) >= 2:
+                    await Combat.promptNextSpeed(game, pos, interaction.channel, True)
+            return
         shipType = ship.split("-")[1]
         shipOwner = ship.split("-")[0]
         suffix, _emoji = Combat.getCombatantTag(game, pos, shipOwner)
@@ -2977,7 +3473,7 @@ class Combat:
         damage_value = int(dieDam) if carapace_bypass else Carapace.incoming_damage(
             game, pos, shipOwner, ship_class, colorOrAI, int(dieDam))
         with game.batch_save():
-            damage = game.add_damage(ship, pos, damage_value)
+            damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
                 msg = (f"{interaction.user.mention} dealt {damage_value} damage to a"
                        f" {Combat.translateShipAbrToName(shipType)}{suffix} with a die that rolled a {str(dieNum)}. ")
@@ -2992,7 +3488,9 @@ class Combat:
                 game.setUnresolvedHits(hitsToAssign, pos)
             if shipModel.hull < damage:
                 if colorOrAI not in ship:
-                    gained = game.destroy_ship(ship, pos, colorOrAI)
+                    if ship.startswith("ai-anc"):
+                        game.gamestate["board"][pos]["ancientDestroyedInPairing"] = True
+                    gained = game.destroy_ship(target, pos, colorOrAI)
                 else:
                     dummyKiller = "ai"
                     attackerSide = Combat.sideOf(game.gamestate["board"][pos].get("attacker"))
@@ -3001,10 +3499,10 @@ class Combat:
                         dummyKiller = attackerSide[0]
                     if defenderSide and colorOrAI not in defenderSide:
                         dummyKiller = defenderSide[0]
-                    gained = game.destroy_ship(ship, pos, dummyKiller)
+                    gained = game.destroy_ship(target, pos, dummyKiller)
                 if gained:
                     owner = game.getPlayerObjectFromColor(shipOwner)
-                    msg += f" Call To Arms: {owner['player_name']} gained {gained} materials."
+                    msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "
                 if colorOrAI != "ai":
                     msg += (f"{interaction.user.name} destroyed the"
                             f" {Combat.translateShipAbrToName(shipType)}{suffix}"
@@ -3013,7 +3511,7 @@ class Combat:
                     msg += (f"The AI destroyed the {Combat.translateShipAbrToName(shipType)}{suffix}"
                             " due to the damage exceeding the ships hull.")
         if reports is None:
-            await interaction.channel.send(msg)
+            await Combat.sendCombatReports(interaction.channel, [msg])
         else:
             reports.append(msg)
         if shipModel.hull < damage and not deferEnd:
@@ -3065,15 +3563,57 @@ class Combat:
                         success += 1
 
     @staticmethod
+    async def reofferReputation(game: GamestateHelper, pos: str, channel):
+        for offer in game.gamestate.get("reputationOffers", {}).values():
+            if offer["position"] != pos or offer["answered"]:
+                continue
+            color = offer["color"]
+            count = offer["count"]
+            suffix = f"{offer['system']}_{offer['order']}_{color}"
+            view = View()
+            view.add_item(Button(label=f"Draw {count} Reputation", style=discord.ButtonStyle.green,
+                                 custom_id=f"FCID{color}_drawReputation_{count}_{suffix}"))
+            view.add_item(Button(label="Decline", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{color}_dontDrawReputation_{suffix}"))
+            player = game.getPlayerObjectFromColor(color)
+            message = (f"{player['player_name']}, the bot believes you should draw {count} reputation tiles here. "
+                       "Click to do so or press decline if the bot messed up. "
+                       "If other battles/players need to resolve first, "
+                       "your draw will be queued after you click this button")
+            try:
+                await channel.send(message, view=view)
+            except (discord.HTTPException, aiohttp.ClientConnectionError, TimeoutError):
+                logging.getLogger(__name__).exception("Failed to send reputation offer in tile %s", pos)
+
+    @staticmethod
+    def answerReputationOffer(game: GamestateHelper, system: int, order: int, color: str):
+        offer = game.gamestate.get("reputationOffers", {}).get(f"{system}-{order}-{color}")
+        if offer is not None:
+            if offer["answered"]:
+                return False
+            offer["answered"] = True
+        return True
+
+    @staticmethod
     async def dontDrawReputation(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, player_helper):
         system = int(buttonID.split("_")[1])
         drawOrder = int(buttonID.split("_")[2])
         color = buttonID.split("_")[3]
-        game.gamestate.get("battleRepAdjustments", {}).pop(f"{system}-{drawOrder}-{color}", None)
+        if not Combat.answerReputationOffer(game, system, drawOrder, color):
+            await interaction.channel.send("That reputation choice has already been answered.")
+            return
+        with game.batch_save():
+            game.gamestate.get("battleRepAdjustments", {}).pop(f"{system}-{drawOrder}-{color}", None)
+            if "tilesToResolve" in game.gamestate:
+                game.removeFromKey("queuedQuestions", [system, drawOrder, color])
+            game.update()
         if "tilesToResolve" in game.gamestate:
-            game.removeFromKey("queuedQuestions", [system, drawOrder, color])
             await Combat.resolveQueue(game, interaction)
         await interaction.message.delete()
+
+    @staticmethod
+    def battle_rep_suffix(adjustment):
+        return f" ({adjustment:+d} for the battle)" if adjustment else ""
 
     @staticmethod
     async def drawReputation(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, player_helper):
@@ -3081,14 +3621,22 @@ class Combat:
         system = int(buttonID.split("_")[2])
         drawOrder = int(buttonID.split("_")[3])
         color = buttonID.split("_")[4]
+        if not Combat.answerReputationOffer(game, system, drawOrder, color):
+            await interaction.channel.send("That reputation choice has already been answered.")
+            return
         if "tilesToResolve" in game.gamestate:
-            game.removeFromKey("queuedQuestions", [system, drawOrder, color])
-            game.addToKey("queuedDraws", [system, drawOrder, color, num_options])
+            adjustment = game.gamestate.get("battleRepAdjustments", {}).get(
+                f"{system}-{drawOrder}-{color}", 0)
+            with game.batch_save():
+                game.removeFromKey("queuedQuestions", [system, drawOrder, color])
+                game.addToKey("queuedDraws", [system, drawOrder, color, num_options])
             await Combat.resolveQueue(game, interaction)
             if [system, drawOrder, color, num_options] in game.gamestate["queuedDraws"]:
                 asyncio.create_task(interaction.channel.send(f"{interaction.user.name}, your reputation draw has been queued"))
             else:
-                asyncio.create_task(interaction.channel.send(f"{interaction.user.name} drew {num_options} reputation tiles."))
+                asyncio.create_task(interaction.channel.send(
+                    f"{interaction.user.name} drew {num_options} reputation tiles"
+                    + Combat.battle_rep_suffix(adjustment) + "."))
             try:
                 await interaction.message.delete()
             except discord.NotFound:
@@ -3098,7 +3646,9 @@ class Combat:
                 f"{system}-{drawOrder}-{color}", 0)
             await ReputationButtons.resolveGainingReputation(game, num_options, interaction, player_helper, False,
                                                              battle_rep_adjustment=adjustment)
-            asyncio.create_task(interaction.channel.send(f"{interaction.user.name} drew {num_options} reputation tiles."))
+            asyncio.create_task(interaction.channel.send(
+                f"{interaction.user.name} drew {num_options} reputation tiles"
+                + Combat.battle_rep_suffix(adjustment) + "."))
             try:
                 await interaction.message.delete()
             except discord.NotFound:
@@ -3107,6 +3657,7 @@ class Combat:
     @staticmethod
     async def refreshImage(game: GamestateHelper, buttonID: str, interaction: discord.Interaction):
         pos = buttonID.split("_")[1]
+        await Combat.reofferReputation(game, pos, interaction.channel)
         drawing = DrawHelper(game.gamestate)
         view = View()
         if len(Combat.findPlayersInTile(game, pos)) > 1:
@@ -3143,6 +3694,14 @@ class Combat:
                 return 1
             return 0
         return 1
+
+    @staticmethod
+    def die_face(interaction: discord.Interaction, dieColor: str, dieValue: int):
+        """A die face as its dice emoji, or the plain number when the bot has no such emoji."""
+        name = f"dice_{Combat.translateColorToName(dieColor)}_{dieValue}"
+        emoji = Emoji._app.get(name) or next(
+            (str(item) for item in interaction.guild.emojis if item.name == name), None)
+        return emoji or str(dieValue)
 
     @staticmethod
     def translateShipAbrToName(ship: str):

@@ -32,8 +32,9 @@ docker compose -f compose.webui.yaml logs --tail=60 webui
 Reset before repeating the smoke test: it changes the demo game. Screenshots and the
 result JSON appear under `dev/webui/artifacts/` (ignored by Git). The browser checks
 run inside the app container, using real HTTP and Chromium, and cover layout,
-zoom/pan, faction/history dialogs, two-seat races, stale replay, refresh and a narrow
-viewport.
+zoom/pan, faction/history dialogs, two-seat races, stale replay, refresh, a narrow
+viewport and a 390×844 touch phone (compact header, pinch zoom, rotation refit,
+full-screen history).
 
 ## Scripted play and fabricated saves
 
@@ -63,6 +64,15 @@ through the live HTTP surface; `full` plays a pass-only game from round 1 to the
 score screen. `python -m dev.webui.shot <url> <name>` saves desktop and narrow
 screenshots plus a JSON error report; `python -m dev.webui.smoke` is the minimal
 build-menu check.
+
+### One press at a time (agents)
+
+`new`, `show`, `press`, `state` and `img` in `playthrough.py` let an agent play any
+sandbox game from the host: `GAME=aeb2 python3 -m dev.webui.playthrough press 1 "Explore (1)"`
+prints what the bot posted and what is pending. `python -m dev.webui.stage` places
+sectors and ships or edits a player in a live game (between presses only). The
+standalone server names dice and faction tokens as `:dice_red_6:` text, since the
+sandbox has no Discord emojis. The `faction-playtest` skill drives these.
 
 ## Direct interaction checks
 

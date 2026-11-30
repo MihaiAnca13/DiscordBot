@@ -25,11 +25,11 @@ STOCK_INDEX = {"int": 0, "cru": 1, "drd": 2}
 class UpgradeButtons:
     @staticmethod
     def addInfinitePossibilitiesButton(view: View, game: GamestateHelper, player, return_to: str):
-        """Children of Cog: one free Upgrade activation at the start or end of a Build/Move action."""
+        """Children of Cog: one free Upgrade activation accompanying a Build/Move action."""
         if (FactionData.has(player, "infinite_possibilities")
                 and not player.get("infinitePossibilitiesUsed") and not player.get("passed")
                 and game.getShipsWithParts(player)):
-            view.add_item(Button(label="Upgrade Activation (extra)", style=discord.ButtonStyle.green,
+            view.add_item(Button(label="Infinite Possibilities: Upgrade", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_infiniteUpgrade_{return_to}"))
 
     @staticmethod
@@ -111,9 +111,14 @@ class UpgradeButtons:
             shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(ship))
             view.add_item(Button(label=ship.capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
                                  custom_id=f"FCID{player['color']}_upgradeShip_{actions}_{ship}_{discTileUpgrade}"))
-        if FactionData.has(player, "adaptive_transformation") and int(actions) > 0:
+        if (discTileUpgrade in ("dummy", "free") and int(actions) > 0
+                and FactionData.has(player, "adaptive_transformation")):
             view.add_item(Button(label="Adaptive Transformation", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_adaptiveStart_{actions}_{discTileUpgrade}"))
+        if discTileUpgrade == "free" and player.get("infiniteUpgradeReturn") is not None:
+            # the move/build disc is already spent; let Cog skip the free upgrade
+            view.add_item(Button(label="Skip Upgrade", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_finishInfiniteUpgrade"))
         if not view.children:
             view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_finishAction"))
@@ -131,8 +136,12 @@ class UpgradeButtons:
                 if actions == str(FactionData.action_apt(player, "upgrade")):
                     await interaction.channel.send(f"{player['player_name']} is using their turn to upgrade")
 
-        await interaction.channel.send(
-            f"{interaction.user.mention}, choose which ship you would like to upgrade.", view=view)
+        message = f"{interaction.user.mention}, choose which ship you would like to upgrade."
+        if player.get("infiniteUpgradeReturn") is not None:
+            message += " Infinite Possibilities: one free Upgrade activation, then return to Build/Move if any remain."
+        if FactionData.has(player, "battle_focus") and discTileUpgrade == "dummy":
+            message += f" Battle Focus: {actions} Upgrade activations left; each must use a different ship class."
+        await interaction.channel.send(message, view=view)
 
     @staticmethod
     async def finishInfiniteUpgrade(game: GamestateHelper, player, interaction: discord.Interaction,
@@ -148,9 +157,10 @@ class UpgradeButtons:
         if return_to == "build":
             from Buttons.Build import BuildButtons
             await BuildButtons.startBuild(game, player, interaction, "startBuild2", player_helper)
-        elif return_to == "move":
+        elif return_to.startswith("move"):
             from Buttons.Move import MoveButtons
-            await MoveButtons.startMove(game, player, interaction, "startMove_1", False)
+            move_count = return_to.removeprefix("move") or "1"
+            await MoveButtons.startMove(game, player, interaction, f"startMove_{move_count}", False)
         else:
             from Buttons.Turn import TurnButtons
             await TurnButtons.finishAction(player, game, interaction, player_helper)
@@ -255,7 +265,7 @@ class UpgradeButtons:
             view.add_item(Button(label="Restart Techno-Magic", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_restartTechnoMagic_{discTileUpgrade[2:]}"))
         removal_note = "" if discTileUpgrade.startswith("tm") or spine_slot \
-            else " Remove as a free action by selecting 'Empty'."
+            else " Selecting 'Empty' removes an installed tile for free, revealing the printed blueprint part."
         await UpgradeButtons.showMenu(interaction, f"{interaction.user.mention}, replace "
                                       f"{part_stats[oldPart]['name']} on your {ship} with which part?"
                                       f"{removal_note}{slot_note}", view)
@@ -293,10 +303,14 @@ class UpgradeButtons:
                 await interaction.followup.send("That ship slot has changed. Please use the latest upgrade menu.",
                                                 ephemeral=True)
                 return
-        # in free mode "empty" really empties the slot instead of reverting it
-        isFreeRemoval = newPart == "empty" and discTileUpgrade != "free"
+        # The manual editor allows an empty slot over a printed part.
+        isFreeRemoval = newPart == "empty" and (discTileUpgrade != "free" or cog_free)
         if isFreeRemoval:
             newPart = player[f"old_{ship}_parts"][index]
+            if newPart == oldPart:
+                await interaction.followup.send("That is the printed blueprint part; there is no installed tile to remove.",
+                                                ephemeral=True)
+                return False
         if (FactionData.has(player, "battle_focus") and discTileUpgrade == "dummy"
                 and PlayerHelper.blueprint_key(ship) in player.get("battleFocusUsed", [])):
             await interaction.followup.send("That ship class already used this action's upgrade.", ephemeral=True)
@@ -328,7 +342,7 @@ class UpgradeButtons:
         player_helper.stats[f"{ship}_parts"] = newParts
         if player_helper.stats.get("researchUpgrade") == discTileUpgrade:
             player_helper.stats.pop("researchUpgrade", None)
-        if cog_free:
+        if cog_free and not isFreeRemoval:
             player_helper.stats["infiniteUpgradeAvailable"] = False
         if discTileUpgrade.startswith("tm"):
             pos = discTileUpgrade[2:]
@@ -356,6 +370,13 @@ class UpgradeButtons:
                 and discTileUpgrade == "dummy":
             view.add_item(Button(label="Adaptive Transformation", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_adaptiveStart_{actions}_{discTileUpgrade}"))
+        if discTileUpgrade == "phase":
+            build_apt = FactionData.action_apt(player_helper.stats, "build")
+            if player_helper.stats.get("passed") or player_helper.stats.get("pulsarBuild"):
+                build_apt = 1
+            if player_helper.stats.get("phaseBuildsThisAction", 0) < build_apt:
+                view.add_item(Button(label="Build Activation", style=discord.ButtonStyle.green,
+                                     custom_id=f"FCID{player['color']}_phaseTechResume"))
         if discTileUpgrade == "free":
             if cog_free:
                 view.add_item(Button(label="Finish Upgrade", style=discord.ButtonStyle.red,
@@ -379,16 +400,18 @@ class UpgradeButtons:
                                        file=await asyncio.to_thread(drawing.show_player_ship,
                                                                     image, ship, player_helper.stats["name"]))
         if discTileUpgrade == "free" and cog_free:
-            await interaction.channel.send(f"{player['player_name']}, the free upgrade activation is complete.",
+            await interaction.channel.send(f"{player['player_name']}, Infinite Possibilities: the free upgrade is complete.",
                                            view=view)
         elif discTileUpgrade == "free":
             await interaction.channel.send(f"{player['player_name']}, choose which ship you would like to upgrade "
                                            "or finish your action.", view=view)
         elif discTileUpgrade == "dummy":
+            focus = (f" Battle Focus: {actions} Upgrade activations left; used classes: {', '.join(sorted(used)) or 'none'}."
+                     if FactionData.has(player, "battle_focus") else "")
             await interaction.channel.send(f"{player['player_name']}, choose which ship you would like to upgrade "
-                                           "or finish your action.", view=view)
+                                           f"or finish your action.{focus}", view=view)
         elif discTileUpgrade == "phase":
-            await interaction.channel.send(f"{player['player_name']}, you may finish the action"
+            await interaction.channel.send(f"{player['player_name']}, you may continue the Build action"
                                            " or undo this part swap.", view=view)
         elif discTileUpgrade.startswith("tm"):
             view = UpgradeButtons.getTechnoMagicView(game, player, discTileUpgrade[2:])
@@ -418,6 +441,9 @@ class UpgradeButtons:
                             customID: str):
         parts = customID.split("_")
         actions, mode = parts[1], parts[2]
+        if mode not in ("dummy", "free"):
+            await interaction.followup.send("That Adaptive Transformation is no longer legal.", ephemeral=True)
+            return
         view = View()
         for pos in game.gamestate["board"]:
             if UpgradeButtons.adaptiveSwaps(game, player, pos):
@@ -445,7 +471,7 @@ class UpgradeButtons:
                          f" (+{materials} Materials)")
             else:
                 label = (f"{source_count} {names[source]} -> {target_count} {names[target]}s"
-                         f" ({-materials} Materials)")
+                         f" ({materials} Materials)")
             view.add_item(Button(label=label, style=discord.ButtonStyle.blurple,
                                  custom_id=(f"FCID{player['color']}_adaptiveSwap_{source}_{target}_{pos}"
                                             f"_{actions}_{mode}")))
@@ -468,7 +494,7 @@ class UpgradeButtons:
                            customID: str, player_helper: PlayerHelper):
         parts = customID.split("_")
         source, target, pos, actions, mode = parts[1], parts[2], parts[3], int(parts[4]), parts[5]
-        if (source, target) not in ADAPTIVE_SWAPS:
+        if mode not in ("dummy", "free") or (source, target) not in ADAPTIVE_SWAPS:
             await interaction.followup.send("That Adaptive Transformation is no longer legal.", ephemeral=True)
             return
         source_count, target_count, materials = ADAPTIVE_SWAPS[(source, target)]
@@ -503,7 +529,8 @@ class UpgradeButtons:
         game.update_player(player_helper)
         await interaction.message.delete()
         await interaction.channel.send(f"{player['player_name']} used Adaptive Transformation in {pos}:"
-                                       f" {source_count} {source} became {target_count} {target}.")
+                                       f" {source_count} {source} became {target_count} {target};"
+                                       f" {'gained' if materials > 0 else 'paid'} {abs(materials)} materials.")
         view = View()
         if mode == "free":
             if player.get("infiniteUpgradeReturn") is not None:

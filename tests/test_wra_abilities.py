@@ -67,6 +67,31 @@ def test_phase_technology_swaps_the_second_build_activation_for_one_upgrade(star
     assert state["phaseSwappedThisAction"] is True
 
 
+def test_phase_technology_keeps_the_build_activation_it_did_not_spend(start_game, press):
+    game, channel = start_game(factions=["wra", "eri"])
+    player = game.get_player(1)
+    player["build_apt"] = 3
+    player["materials"] = 8
+    game.update()
+
+    build_one_unit(press, channel)
+    press(channel, 1, "FCIDblue_phaseTechUpgrade")
+    inter = press(channel, 1, "FCIDblue_upgradeShip_1_interceptor_phase")
+    parts_menu = view_ids(inter)
+    inter = press(channel, 1, next(cid for cid in parts_menu
+                                   if cid.startswith("FCIDblue_selectOldPart_") and "_ioc_" in cid))
+    replacement = next(cid for cid in view_ids(inter)
+                       if cid.startswith("FCIDblue_chooseUpgrade_") and "_hul_" in cid)
+    press(channel, 1, replacement)
+
+    # One of the three activations is still a build, so it must still be offered.
+    assert "FCIDblue_phaseTechResume" in buttons(channel)
+    press(channel, 1, "FCIDblue_phaseTechResume")
+    assert "FCIDblue_buildIn_201" in buttons(channel)
+    press(channel, 1, "FCIDblue_buildIn_201")
+    assert any("up to 1 units" in content for content, _kwargs in channel.sent if content)
+
+
 def test_phase_technology_is_not_offered_after_two_builds(start_game, press):
     game, channel = start_game(factions=["wra", "eri"])
     game.get_player(1)["materials"] = 8
@@ -543,6 +568,25 @@ def test_phase_module_rejects_obsolete_bombing_prompt(make_game, run, press, cha
     assert "no longer current" in interaction.followup.sent[0][0]
 
 
+def test_phase_module_bombing_is_not_offered_against_a_neutron_absorber(make_game, run):
+    blue = player_stats("wra", color="blue", military_tech=["phm", "neb"], wraithSouls=2)
+    red = player_stats("hyd", color="red", owned_tiles=["101"], nano_tech=["nea"])
+    game = make_game({"player_count": 2, "players": {"1": blue, "2": red},
+                      "board": board_tile(["blue-int"], owner="red", sector=101, money_pop=[1]),
+                      "advanced_ai": False, "wa_ai": False, "reputation_tiles": [1, 2, 3],
+                      "game_id": "t", "roundNum": 1})
+    channel = FakeInteraction(role_names=["t"]).channel
+    run(Combat.startCombatThreads(game, FakeInteraction(channel, role_names=["t"])))
+
+    labels = [button.label for _content, kwargs in channel.threads[0].sent
+              for button in getattr(kwargs.get("view"), "children", [])]
+    assert labels == ["Roll to Destroy Population"]
+
+    interaction = FakeInteraction()
+    run(Combat.phaseBombing(game, game.get_player(1), interaction, "phaseBombing_101_1"))
+    assert game.gamestate["board"]["101"]["owner"] == "red"
+
+
 def test_phase_module_bombing_only_tile_without_power_leaves_only_the_roll(make_game, run):
     blue = player_stats("wra", color="blue")
     blue["military_tech"] = ["phm", "neb"]
@@ -743,3 +787,38 @@ def test_upgrade_uses_permanent_soul_power(start_game, run, souls, is_valid):
         assert ship.total_energy == souls
     else:
         assert "not valid" in interaction.followup.sent[0][0]
+
+
+def test_neutron_bombs_and_initiative_share_one_two_power_purchase(make_game, run):
+    game = phase_combat(make_game)
+    player = game.get_player(1)
+    player["military_tech"] = ["phm", "neb"]
+    player["base_interceptor_nrg"] += 2  # three power available
+    game.update()
+    channel = FakeInteraction().channel
+    message = offer_phase(game, channel)
+
+    assert any("Ignore Shields (3)" in content for content, _kwargs in channel.sent)
+    for option in ("speed", "planets"):
+        inter = FakeInteraction(channel, message=message)
+        run(Combat.phaseModuleOption(game, f"phaseModuleOption_101_blue_interceptor_{option}", inter))
+        assert not inter.followup.sent
+
+    mode = Combat.phase_mode(game, "blue", "101", "interceptor")
+    assert mode["speed"] and mode["planets"]
+    assert mode["cost"] == 2
+
+
+def test_auto_roll_keeps_a_hit_that_only_lands_with_phase_module_plus_to_hit(make_game, run, monkeypatch):
+    game = phase_combat(make_game)
+    tile = game.gamestate["board"]["101"]
+    tile["phaseModes"] = {"blue": {"interceptor": {
+        "comp": 1, "shield": 0, "speed": 0, "planets": False, "ignore": False, "cost": 1}}}
+    tile["phaseModuleColors"] = ["blue"]
+    tile["phaseModulePrompted"] = True
+    assert PlayerShip(game.get_player(1), "interceptor").computer == 0
+    monkeypatch.setattr("random.randint", lambda _a, _b: 5)
+
+    run(Combat.rollDice(game, "rollDice_101_blue_3_deleteMsg", FakeInteraction(), auto=True))
+
+    assert tile.get("damage_tracker", {}).get("red-cru", 0) == 1

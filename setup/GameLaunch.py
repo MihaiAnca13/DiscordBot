@@ -6,6 +6,7 @@ so an OBG-created game is the same game the bot would have created by hand.
 import asyncio
 import discord
 from Buttons.Draft import DraftButtons
+from Buttons.FactionSheet import BOARD_DIR, FactionSheet
 from helpers.DrawHelper import DrawHelper
 from helpers.GamestateHelper import GamestateHelper
 from helpers.FactionReference import faction_references
@@ -143,29 +144,21 @@ async def launch_game(
                                   runtime.record_channel(actions, game_id), ban_factions)
 
     faction_thread = await actions.create_thread(name="Faction Reference", auto_archive_duration=10080)
-    board_prefix = "images/resources/components/factions/"
-    community_sheets = {}
-    standard_boards = {board for _, board in faction_references(False)}
-    for message, board_file in faction_references(community_factions):
-        if board_file in standard_boards:
-            await faction_thread.send(message, file=drawing.get_file(board_prefix + board_file))
-        else:
-            community_sheets[board_file] = (message, board_file)
+    for message, board_file in faction_references(False):
+        await faction_thread.send(message, file=drawing.get_file(BOARD_DIR + board_file))
     await faction_thread.send("\n".join(["Rift Reference"]),
-                              file=drawing.get_file(board_prefix + "Rift_Reference.png"))
+                              file=drawing.get_file(BOARD_DIR + "Rift_Reference.png"))
     await faction_thread.send("\n".join(["Minor Species Reference"]),
-                              file=drawing.get_file(board_prefix + "Minor_Species_Reference.png"))
+                              file=drawing.get_file(BOARD_DIR + "Minor_Species_Reference.png"))
     await faction_thread.send("\n".join(["Discovery Reference"]),
-                              file=drawing.get_file(board_prefix + "Discovery_Reference.png"))
-    await faction_thread.send(role.mention + " pinging you here, which contains all the faction sheets")
+                              file=drawing.get_file(BOARD_DIR + "Discovery_Reference.png"))
+    await faction_thread.send(role.mention + " pinging you here, which contains the standard faction sheets")
+    await faction_thread.send("Need a community faction sheet?", view=FactionSheet.request_button())
 
     return {
         "id": game_id,
         "tabletalk_url": tabletalk.jump_url,
         "actions_url": actions.jump_url,
-        "faction_thread": faction_thread,
-        "drawing": drawing,
-        "community_sheets": community_sheets,
     }
 
 

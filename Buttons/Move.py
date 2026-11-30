@@ -223,13 +223,17 @@ class MoveButtons:
         ship_filter = "all"
         if "_" in buttonID:
             moveCount = buttonID.split("_")[1]
-        if not nested and int(moveCount) > FactionData.action_apt(player, "move"):
+        # 8 is the free-move sentinel a discovery tile starts; it spends no activation.
+        if (not nested and int(moveCount) > FactionData.action_apt(player, "move")
+                and int(moveCount) != 8):
             if button:
                 await interaction.message.delete()
             await MoveButtons.sendMoveContinuation(game, player, interaction, int(moveCount) - 1)
             return
         if buttonID == "startMove":
             reset = player.pop("infinitePossibilitiesUsed", None) is not None
+            reset = player.pop("moveActionCharged", None) is not None or reset
+            reset = player.pop("pulsarMove", None) is not None or reset
             if FactionData.has(player, "raid") or FactionData.has(player, "regroup"):
                 player["herCrossUsed"] = False
                 player["herRaidCharged"] = False
@@ -242,15 +246,17 @@ class MoveButtons:
         if not nested and ship_filter != "all":
             suffix = f"_{ship_filter}"
         view, tiles = MoveButtons.buildMoveOriginView(game, player, moveCount, ship_filter, suffix)
+        raid_offer = (not player.get("passed") and FactionData.has(player, "raid")
+                      and not player.get("pulsarMove") and not player.get("herCrossUsed")
+                      and int(moveCount) <= FactionData.action_apt(player, "move"))
         if nested:
             MoveButtons.addRegroupBackButton(view, player, phase)
-        elif (not player.get("passed") and FactionData.has(player, "raid")
-              and not player.get("herCrossUsed") and int(moveCount) <= FactionData.action_apt(player, "move")):
+        elif raid_offer:
             view.add_item(Button(label="Build Activation (1)", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_herRaidBuild_{moveCount}"))
         if buttonID == "startMove":
             UpgradeButtons.addInfinitePossibilitiesButton(view, game, player, "move")
-        if raid_resume and int(moveCount) == 1:
+        if (raid_resume and int(moveCount) == 1) or player.get("moveActionCharged"):
             view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
@@ -259,8 +265,10 @@ class MoveButtons:
             if moveCount == 1 and not nested:
                 await interaction.channel.send(f"{player['player_name']} is using their turn to move")
             await interaction.message.delete()
-        await interaction.channel.send(f"{player['player_name']} Select the tile you would like to move from",
-                                       view=view)
+        message = f"{player['player_name']} Select the tile you would like to move from"
+        if raid_offer and not nested:
+            message += ". Raid: this Move action also includes one Build activation"
+        await interaction.channel.send(message, view=view)
         drawing = DrawHelper(game.gamestate)
         if len(tiles) > 0:
             asyncio.create_task(interaction.followup.send(file=await asyncio.to_thread(drawing.mergeLocationsFile,
@@ -401,20 +409,18 @@ class MoveButtons:
         tiles = MoveButtons.getTilesInRange(game, player, originT, shipRange, ship.getJumpDrive())
         if originT in tiles:
             tiles.remove(originT)
-        view2 = View()
-        count = 0
-        for destination in tiles:
-            if count < 24:
-                view.add_item(Button(label=game.get_tile_label(destination), style=discord.ButtonStyle.blurple,
-                                     custom_id=(f"FCID{player['color']}_moveTo_{originT}"
-                                                f"_{shipType}_{destination}_{moveCount}"
-                                                f"_q{queue_remaining}{suffix}")))
-            else:
-                view2.add_item(Button(label=game.get_tile_label(destination), style=discord.ButtonStyle.blurple,
+        # Discord caps a view at 25 children, so the action buttons below need their slots reserved.
+        action_buttons = 2 if nested or int(moveCount) > 1 else 1
+        first_page_size = 25 - action_buttons
+        destination_buttons = [Button(label=game.get_tile_label(destination), style=discord.ButtonStyle.blurple,
                                       custom_id=(f"FCID{player['color']}_moveTo_{originT}"
                                                  f"_{shipType}_{destination}_{moveCount}"
-                                                 f"_q{queue_remaining}{suffix}")))
-            count += 1
+                                                 f"_q{queue_remaining}{suffix}"))
+                               for destination in tiles]
+        for button in destination_buttons[:first_page_size]:
+            view.add_item(button)
+        extra_pages = [destination_buttons[index:index + 25]
+                       for index in range(first_page_size, len(destination_buttons), 25)]
         if nested:
             MoveButtons.addRegroupBackButton(view, player, phase)
         elif int(moveCount) > 1:
@@ -426,8 +432,11 @@ class MoveButtons:
         await interaction.message.delete()
         await interaction.channel.send(f"{player['player_name']}, select the tile you would like to move "
                                        f"a {shipType} from {game.get_tile_label(originT)} to.", view=view)
-        if count > 24:
-            await interaction.channel.send("Additional Options", view=view2)
+        for page in extra_pages:
+            page_view = View()
+            for button in page:
+                page_view.add_item(button)
+            await interaction.channel.send("Additional Options", view=page_view)
         drawing = DrawHelper(game.gamestate)
         if len(tiles) < 15 and len(tiles) > 0:
             asyncio.create_task(interaction.followup.send(file=await asyncio.to_thread(drawing.mergeLocationsFile,
@@ -447,8 +456,7 @@ class MoveButtons:
         player_color = player["color"]
         shipName = f"{player_color}-{game.getShipShortName(shipType)}"
         tile_ships = game.gamestate["board"][destination]["player_ships"]
-        game.remove_units([shipName], originT)
-        game.add_units([shipName], destination)
+        moved = game.move_unit(shipName, originT, destination)
         game.fixshipsOrder(destination)
         drawing = DrawHelper(game.gamestate)
         await interaction.channel.send(f"{player['player_name']} Moved a {shipType} from "
@@ -483,9 +491,11 @@ class MoveButtons:
                 location = " any tile with a wormhole facing an empty space."
             msg = f"This is a black hole tile, and the ship rolled a {random_number}. That means it will "
             destroyed = False
+            damage = game.ship_damage(destination, moved)
             if random_number == 1 or random_number == 6:
                 msg += " take one damage and "
-                if shipModel.hull > 0:
+                damage += 1
+                if shipModel.hull >= damage:
                     msg += f"then teleport to {location}."
                 else:
                     msg += "thus die due to lack of hull."
@@ -511,16 +521,16 @@ class MoveButtons:
                     player_helper.stats["blackHoleReturn"].append(f"{bhtype}_{shipName}_{roundNum + 2}")
                     game.update_player(player_helper)
             if destroyed:
-                game.destroy_ship(shipName, destination, "blackhole")
+                game.destroy_ship(moved, destination, "blackhole")
             else:
-                game.remove_units([shipName], destination)
+                game.remove_units([moved], destination)
             await interaction.channel.send(msg)
 
             if random_number == 1 or random_number == 6:
                 if "teleport" in msg:
                     await interaction.channel.send(player["player_name"] + " Select a tile to return the ship to",
                                                    view=BlackHoleButtons.findBlackHoleOptions(game, player, shipName,
-                                                                                              bhtype, "damage"))
+                                                                                              bhtype, damage))
             if game.gamestate["board"][destination]["disctile"] > 0:
                 await DiscoveryTileButtons.exploreDiscoveryTile(game, destination, interaction, player)
 
@@ -528,9 +538,9 @@ class MoveButtons:
         if nested:
             player_helper.stats["herCrossUsed"] = True
         elif moveCount == 1:
-            if player.get("herRaidCharged"):
-                player_helper.stats.pop("herRaidCharged", None)
-            else:
+            cog_charged = player.pop("moveActionCharged", False)
+            raid_charged = player.pop("herRaidCharged", False)
+            if not (cog_charged or raid_charged):
                 player_helper.spend_influence_on_action("move")
         if nested or moveCount == 1:
             game.update_player(player_helper)
@@ -538,11 +548,17 @@ class MoveButtons:
         game.update_player(player_helper)
         if nested:
             phase = buttonID.rsplit("_", 1)[1]
+            from Buttons.Build import BuildButtons
             if phase == "before":
                 await interaction.message.delete()
-                from Buttons.Build import BuildButtons
                 await BuildButtons.startBuild(game, player, interaction, "startBuild2_herRegroupResume",
                                               player_helper)
+            elif BuildButtons.buildsLeft(player_helper.stats,
+                                         FactionData.action_apt(player, "build")) > 0:
+                # Regroup adds the move to the Build action; a finished build must not end it.
+                await interaction.message.delete()
+                await BuildButtons.startBuild(game, player, interaction,
+                                              "startBuild2_herRegroupResumeAfter", player_helper)
             else:
                 from Buttons.Turn import TurnButtons
                 await TurnButtons.finishAction(player, game, interaction, player_helper)
@@ -566,10 +582,14 @@ class MoveButtons:
                                    suffix: str = "", destination_label: str = "", destination: str = ""):
         view = View()
         if (moveCount > 0 and not player.get("passed") and FactionData.has(player, "raid")
-                and not player.get("herCrossUsed") and moveCount <= FactionData.action_apt(player, "move")):
+                and not player.get("pulsarMove") and not player.get("herCrossUsed")
+                and moveCount <= FactionData.action_apt(player, "move")):
             view.add_item(Button(label="Build Activation (1)", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_herRaidBuild_{moveCount + 1}"))
-        UpgradeButtons.addInfinitePossibilitiesButton(view, game, player, "finish")
+        # Infinite Possibilities is the first or LAST activation, so mid-action it ends the action
+        return_to = "finish"
+        if not player.get("pulsarMove"):
+            UpgradeButtons.addInfinitePossibilitiesButton(view, game, player, return_to)
         if moveCount > 0 and FactionData.action_apt(player, "move") > moveCount and not player.get("passed"):
             view.add_item(Button(label="Move an additional ship", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_startMove_{moveCount + 1}"))
@@ -584,5 +604,7 @@ class MoveButtons:
                              custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_restartTurn"))
+        moves_left = max(0, FactionData.action_apt(player, "move") - moveCount)
         await interaction.channel.send(f"{interaction.user.mention} you may move an additional ship"
-                                       " if you still have move activations, or end your action.", view=view)
+                                       f" if you still have move activations ({moves_left} left),"
+                                       " or end your action.", view=view)

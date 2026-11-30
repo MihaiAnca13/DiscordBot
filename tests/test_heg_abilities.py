@@ -1,5 +1,7 @@
 """Hegemony of the Highest Cushion: Nine Lives, Pounce and Solitary Hunter."""
 
+import pytest
+
 from helpers.CombatHelper import Combat
 from helpers.DrawHelper import DrawHelper
 from tests.fakes import (FakeChannel, FakeInteraction, buttons, player_helper, player_stats,
@@ -95,6 +97,28 @@ def test_nine_lives_works_with_the_last_colony_ship(make_game, no_random, run, p
     assert "damage_tracker" not in state.gamestate["board"]["101"]
 
 
+def test_nine_lives_can_reroll_again_until_colony_ships_run_out(make_game, no_random, run, press):
+    game = _combat_game(make_game, ["red-int", "blue-cru"], "red", "blue")
+    game.get_player(1)["colony_ships"] = 2
+    game.update()
+    channel = FakeChannel("aeb1-actions")
+    no_random([6, 6, 6])
+    run(Combat.rollDice(game, "rollDice_101_red_3_deleteMsg", FakeInteraction(channel)))
+    first = next(cid for cid in buttons(channel) if cid.startswith("FCIDblue_nineLives_101_reroll_"))
+    assert any("Colony Ships available: 2" in str(content) for content, _ in channel.sent)
+    press(channel, 1, first)
+    state = reload(game)
+    assert "damage_tracker" not in state.gamestate["board"]["101"]
+    assert any("Colony Ships available: 1" in str(content) for content, _ in channel.sent)
+    second = next(cid for cid in buttons(channel)
+                  if cid.startswith("FCIDblue_nineLives_101_reroll_") and cid != first)
+    press(channel, 1, second)
+    state = reload(game)
+    assert state.get_player(1)["colony_ships"] == 0
+    assert state.gamestate["board"]["101"]["damage_tracker"]["blue-cru"] == 1
+    assert not state.gamestate["board"]["101"]["nineLivesPending"]
+
+
 def test_pride_pays_only_on_the_hegemonys_own_centre(make_game):
     def points(owner, alliances=None):
         player = player_stats("heg", color="blue")
@@ -125,11 +149,31 @@ def test_nine_lives_declined_lets_the_hit_land(make_game, no_random, run, press)
     assert state.gamestate["board"]["101"]["damage_tracker"]["blue-cru"] == 1
 
 
-def test_nine_lives_only_answers_the_attacker(make_game):
+def test_nine_lives_targets_the_faction_being_hit(make_game):
     game = _combat_game(make_game, ["blue-int", "red-cru"], "blue", "red")
     assert Combat.nine_lives_target(game, "101", "blue", ["red-cru"]) is None
     defender = _combat_game(make_game, ["red-int", "blue-cru"], "red", "blue")
     assert Combat.nine_lives_target(defender, "101", "red", ["blue-cru"]) == "blue"
+
+
+def test_nine_lives_when_hegemony_attacks(make_game, no_random, run, press):
+    game = _combat_game(make_game, ["blue-cru", "red-int"], "blue", "red")
+    channel = FakeChannel("aeb1-actions")
+    no_random([6, 1])
+    run(Combat.rollDice(game, "rollDice_101_red_3_deleteMsg", FakeInteraction(channel)))
+    reroll = next(cid for cid in buttons(channel) if cid.startswith("FCIDblue_nineLives_101_reroll_"))
+    press(channel, 1, reroll)
+    state = reload(game)
+    assert state.gamestate["players"]["1"]["colony_ships"] == 2
+    assert "damage_tracker" not in state.gamestate["board"]["101"]
+
+
+def test_nine_lives_when_hegemony_attacks_ai(make_game, no_random, run):
+    game = _combat_game(make_game, ["blue-cru", "ai-anc"], "blue", "ai")
+    channel = FakeChannel("aeb1-actions")
+    no_random([6, 6])
+    run(Combat.rollDiceAI(game, "rollDice_101_ai_2_deleteMsg", FakeInteraction(channel)))
+    assert any(cid.startswith("FCIDblue_nineLives_101_") for cid in buttons(channel))
 
 
 def test_nine_lives_prompt_answers_once(make_game, no_random, run):
@@ -296,6 +340,7 @@ def test_nine_lives_reroll_keeps_built_for_war(make_game, no_random, run, press)
     run(Combat.rollDice(game, "rollDice_101_red_1_deleteMsg", FakeInteraction(channel)))
     no_random([6])
     press(channel, 1, _nine_lives_reroll(channel))
+    press(channel, 1, next(cid for cid in buttons(channel) if cid == "FCIDblue_nineLives_101_pass_2"))
     # a yellow die deals 1, and Built for War adds 1 on the rerolled six too
     assert reload(game).gamestate["board"]["101"]["damage_tracker"]["blue-cru"] == 2
 
@@ -311,6 +356,7 @@ def test_nine_lives_reroll_keeps_spine_damage(make_game, no_random, run, press):
     run(Combat.rollDice(game, "rollDice_101_red_2_deleteMsg_spinedmg", FakeInteraction(channel)))
     no_random([6])
     press(channel, 1, _nine_lives_reroll(channel))
+    press(channel, 1, next(cid for cid in buttons(channel) if cid == "FCIDblue_nineLives_101_pass_2"))
     assert reload(game).gamestate["board"]["101"]["damage_tracker"]["blue-cru"] == 2
 
 
@@ -328,3 +374,91 @@ def test_nine_lives_offers_once_for_a_split_die(make_game, no_random, run, press
     press(channel, 1, next(cid for cid in buttons(channel)
                            if cid.startswith("FCIDblue_nineLives_101_pass_")))
     assert "blue-cru" not in reload(game).gamestate["board"]["101"]["player_ships"]
+
+
+def test_auto_roll_pauses_on_ancient_nine_lives_hit(make_game, no_random, run):
+    game = _combat_game(make_game, ["ai-anc", "blue-cru"], "ai", "blue",
+                        {"currentSpeed": 2, "currentRoller": "ai", "combatants": ["blue", "ai"]})
+    no_random([6, 2])
+    interaction = FakeInteraction()
+
+    run(Combat.autoRollCombat(game, "autoRollCombat_101", interaction, game.get_player(1)))
+
+    assert any("manual choice is needed" in content for content, _ in interaction.channel.sent)
+    assert game.gamestate["board"]["101"]["nineLivesPending"]
+
+
+@pytest.mark.parametrize("choice, rolls, damage", [
+    ("pass", [6], {"blue-cru": 3, "red-int": 1}),
+    ("reroll", [6, 4], {"blue-cru": 1}),
+    ("reroll", [4, 1], {"red-int": 1}),
+])
+def test_nine_lives_resolves_only_the_final_rift_face(make_game, no_random, run, press, choice, rolls, damage):
+    players = {"1": player_stats("heg", color="blue", colony_ships=1),
+               "2": player_stats("eri", color="red", interceptor_parts=["rican", "hul"])}
+    game = _combat_game(make_game, ["red-int", "blue-cru"], "red", "blue", players=players)
+    channel = FakeChannel("aeb1-actions")
+    game.get_player(1)["cruiser_parts"] = ["hul"] * 3
+    game.update()
+    no_random(rolls)
+
+    run(Combat.rollDice(game, "rollDice_101_red_2_deleteMsg", FakeInteraction(channel)))
+    assert not game.gamestate["board"]["101"].get("damage_tracker")
+    answer = next(cid for cid in buttons(channel) if f"_nineLives_101_{choice}_" in cid)
+    press(channel, 1, answer)
+
+    assert reload(game).gamestate["board"]["101"]["damage_tracker"] == damage
+
+
+def test_rift_backfire_waits_for_the_held_hit(make_game, no_random, run, press):
+    players = {"1": player_stats("heg", color="blue", cruiser_parts=["hul"] * 2),
+               "2": player_stats("eri", color="red", interceptor_parts=["rican", "rican"])}
+    game = _combat_game(make_game, ["red-int", "blue-cru"], "red", "blue", players=players)
+    channel = FakeChannel("aeb1-actions")
+    no_random([1, 6])
+
+    run(Combat.rollDice(game, "rollDice_101_red_2_deleteMsg", FakeInteraction(channel)))
+    assert "red-int" in game.gamestate["board"]["101"]["player_ships"]
+    answer = next(cid for cid in buttons(channel) if "_nineLives_101_pass_" in cid)
+    press(channel, 1, answer)
+
+    tile = reload(game).gamestate["board"]["101"]
+    assert "red-int" not in tile["player_ships"]
+    assert "blue-cru" not in tile["player_ships"]
+
+
+@pytest.mark.parametrize("choice, rolls, damage", [
+    ("pass", [2, 6], {"blue-cru": 3, "red-cru": 1}),
+    ("reroll", [2, 6, 4], {"blue-cru": 1}),
+])
+def test_nine_lives_follows_a_lyra_rift_reroll(make_game, no_random, run, press, choice, rolls, damage):
+    players = {"1": player_stats("heg", color="blue", cruiser_parts=["hul"] * 3, colony_ships=1),
+               "2": player_stats("lyr", color="red", cruiser_parts=["rican", "hul"], colony_ships=2)}
+    game = _combat_game(make_game, ["red-cru", "blue-cru"], "red", "blue", players=players)
+    channel = FakeChannel("aeb1-actions")
+    no_random(rolls)
+
+    ships = game.gamestate["board"]["101"]["player_ships"]
+    speed = Combat.getCombatantShipsBySpeed(game, "red", ships, "101")[0][0]
+    run(Combat.rollDice(game, f"rollDice_101_red_{speed}_deleteMsg", FakeInteraction(channel)))
+    press(channel, 2, next(cid for cid in buttons(channel) if "_rerollDie_" in cid))
+    assert not any("_rerollDie_" in cid for cid in buttons(channel))
+    press(channel, 1, next(cid for cid in buttons(channel) if f"_nineLives_101_{choice}_" in cid))
+
+    assert reload(game).gamestate["board"]["101"]["damage_tracker"] == damage
+
+
+def test_hegemony_retreat_moves_every_declared_ship(make_game, run):
+    game = _combat_game(make_game, ["blue-cru", "blue-cru", "red-cru"], "blue", "red")
+    game.gamestate["board"]["102"] = {"owner": "blue", "sector": 102, "player_ships": []}
+    game.update()
+    speed = Combat.getCombatantShipsBySpeed(game, "blue", ["blue-cru", "blue-cru"], "101")[0][0]
+
+    run(Combat.completeRetreat(game, FakeInteraction(), "101", "blue", speed, "102"))
+
+    assert reload(game).gamestate["board"]["101"]["player_ships"] == ["red-cru"]
+
+
+def test_a_fully_shielded_split_die_is_still_one_miss(make_game):
+    game = _combat_game(make_game, ["blue-int", "red-cru"], "blue", "red")
+    assert Combat.die_damage(game, "blue", "yellow", 3, split=True, shielded=True) == [0]

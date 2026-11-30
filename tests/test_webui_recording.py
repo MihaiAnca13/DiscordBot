@@ -7,14 +7,13 @@ from discord.ui import Button, View
 
 from Buttons.Draft import DraftButtons
 from Buttons.Influence import InfluenceButtons
-from commands.setup_commands import CommunitySheetButtonView, CommunitySheetSelectView
 from listeners.ButtonListener import ButtonListener
 from webui import runtime
 from webui.server import build
 
 from tests.fakes import FakeChannel, FakeInteraction
 from webui.store import FeedStore
-from webui.transport import RecordingInteraction, WebInteraction
+from webui.transport import RecordingInteraction, RecordingMessage, Surface, WebInteraction
 
 
 @pytest.fixture
@@ -73,6 +72,21 @@ def test_editing_discord_content_preserves_buttons_until_explicitly_removed(stor
     assert store.get(sent.id)["buttons"]
     run(sent.edit(view=None))
     assert store.get(sent.id)["buttons"] == []
+
+
+def test_removing_discord_buttons_keeps_message_content(store, run):
+    calls = []
+
+    async def edit(**kwargs):
+        calls.append(kwargs)
+
+    message_id = store.record("aeb1", "aeb1-actions", content="prompt", buttons=[{"label": "Choose"}])
+    message = RecordingMessage(SimpleNamespace(edit=edit), Surface(store, "aeb1"), message_id)
+    run(message.edit(view=None))
+
+    assert calls == [{"view": None}]
+    assert store.get(message_id)["content"] == "prompt"
+    assert store.get(message_id)["buttons"] == []
 
 
 def test_ephemeral_discord_replies_are_private_to_the_presser(store, run):
@@ -174,12 +188,22 @@ def test_setup_draft_channel_records_choices_and_deletes_real_message(store, run
 
 
 @pytest.mark.parametrize("kind", ["button", "select"])
-def test_community_sheet_controls_are_handled_only_by_their_own_callbacks(run, monkeypatch, kind):
+def test_community_sheet_controls_are_handled_outside_the_feed(run, monkeypatch, kind):
     async def check():
-        manager = SimpleNamespace(sheets={"cog": ("Children of Cog", "cog.png")})
-        view = CommunitySheetButtonView(manager) if kind == "button" else CommunitySheetSelectView(manager)
-        interaction = FakeInteraction(custom_id=view.children[0].custom_id)
+        custom_id = "community_sheet:" + ("request" if kind == "button" else "select")
+        interaction = FakeInteraction(custom_id=custom_id)
         interaction.type = discord.InteractionType.component
-        monkeypatch.setattr(runtime, "record", lambda request: pytest.fail("Global handler must ignore sheet controls"))
+        interaction.data["values"] = ["cog_board.png"]
+        monkeypatch.setattr(runtime, "record", lambda request: pytest.fail("Sheet controls are not feed prompts"))
         await ButtonListener(None).on_interaction(interaction)
     run(check())
+
+
+def test_unrelated_prompt_does_not_hide_ready_for_upkeep():
+    from webui.server import _current_prompts
+    upkeep = {"id": 1, "room": "r", "content": "Ready", "buttons": [{"custom_id": "readyForUpkeep"}]}
+    private = {"id": 2, "room": "p", "content": "Pick a faction", "buttons": [{"custom_id": "pick"}]}
+    menu = {"id": 3, "room": "r", "content": "Turn", "buttons": [{"custom_id": "FCIDblue_passForRound"}]}
+
+    assert upkeep in _current_prompts([upkeep, private])
+    assert upkeep not in _current_prompts([upkeep, private, menu])

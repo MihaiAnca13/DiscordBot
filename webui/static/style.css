@@ -82,6 +82,8 @@ select:focus-visible, button:focus-visible { outline: 2px solid var(--cyan); out
 .badge.round { color: var(--gold); border-color: #6d5a2b; }
 .badge.turn { color: var(--cyan); border-color: #2c6072; }
 .badge.pass { color: var(--faint); }
+.badge.upkeep-ready { color: #9fe8b4; border-color: #2f6b46; text-transform: none; letter-spacing: .02em; }
+.badge.upkeep-waiting { color: #f0c98a; border-color: #6d5a2b; text-transform: none; letter-spacing: .02em; }
 
 button {
   border: 1px solid var(--line2); border-radius: 8px;
@@ -282,6 +284,14 @@ button.piece.planet:focus-visible { background: transparent; }
   color: var(--faint); font-size: 11px; letter-spacing: .04em;
 }
 .board-tools { display: flex; align-items: center; gap: 6px; }
+/* The card keeps its header and hint in full screen: they hold the way out. */
+.board-card:fullscreen, .board-card.board-fullscreen {
+  display: flex; flex-direction: column; width: 100%; height: 100%;
+  border: 0; border-radius: 0; background: #05070a;
+}
+.board-card.board-fullscreen { position: fixed; inset: 0; z-index: 80; }
+.board-card:fullscreen .board-viewport,
+.board-card.board-fullscreen .board-viewport { flex: 1; height: auto; min-height: 0; }
 
 /* ---------------------------------------------------------------- market */
 .tech-market { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
@@ -348,6 +358,13 @@ button.piece.planet:focus-visible { background: transparent; }
 .prompt-body .content strong { color: #fff; }
 .prompt-body .content .emoji { height: 1.25em; vertical-align: -0.2em; }
 .prompt-body img.attachment { max-height: 320px; border-radius: 8px; margin-top: 8px; border: 1px solid var(--line); }
+.latest-action .prompt-head { margin: 0; font-weight: 600; }
+.latest-action .history-content { margin-top: 0; overflow-wrap: anywhere; }
+.latest-action img.attachment { display: block; max-width: 100%; max-height: 180px; object-fit: contain; }
+.latest-moves {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 12px;
+}
+.latest-moves img.attachment { max-height: 112px; }
 .choices { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
 .choices:empty { display: none; }
 .choice {
@@ -655,7 +672,7 @@ button.battle-image-zoom, button.battle-image-zoom:hover:not(:disabled) {
 .history-content { font-size: 12.5px; color: #c6d7e8; white-space: pre-wrap; margin-top: 3px; }
 .history-content h3 { font-size: 13px; margin: 2px 0; }
 .history-content img.emoji { height: 1.1em; vertical-align: -.15em; }
-.history-content img.attachment { display: block; max-height: 220px; margin-top: 5px; border-radius: 6px; }
+#history-list .history-content img.attachment { display: block; max-height: 220px; margin-top: 5px; border-radius: 6px; cursor: zoom-in; }
 .sheet-foot { padding: 10px 16px; border-top: 1px solid var(--line); text-align: center; }
 .faction-body { padding: 16px; overflow: auto; max-height: 70vh; }
 .faction-hero { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
@@ -671,8 +688,9 @@ button.battle-image-zoom, button.battle-image-zoom:hover:not(:disabled) {
   background: #0a111b;
 }
 .ability b { color: #eaf7ff; text-transform: capitalize; }
-.lightbox { width: 96vw; max-width: 96vw; background: transparent; border: 0; box-shadow: none; }
+.lightbox { width: 96vw; max-width: 96vw; background: transparent; border: 0; box-shadow: none; overflow: auto; }
 .lightbox img { display: block; width: 100%; height: 88vh; object-fit: contain; border-radius: 10px; border: 1px solid var(--line2); }
+.lightbox img.wide { width: 300vw; max-width: none; height: auto; object-fit: fill; }
 .lightbox .close { position: fixed; right: 18px; top: 14px; }
 
 /* ---------------------------------------------------------------- toasts */
@@ -684,6 +702,7 @@ button.battle-image-zoom, button.battle-image-zoom:hover:not(:disabled) {
 }
 .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
 .toast.bad { background: #2b1619; border-color: #8e3a3a; color: #ffdada; }
+body.resolving #action-dock, body.resolving #tech-market, body.resolving #board-overlay { pointer-events: none; }
 
 /* ---------------------------------------------------------------- narrow */
 @media (max-width: 1180px) {
@@ -797,3 +816,127 @@ button.market-target:hover:not(:disabled), button.market-target:focus-visible {
 .tech-track-sheet .sheet-head h2 { font-size: 14px; }
 
 .tech-track-sheet::backdrop { background: #01040a55; backdrop-filter: none; }
+
+/* ------------------------------------------------------- touch and phones */
+button, select, input, summary, a { touch-action: manipulation; }
+
+@media (pointer: coarse) {
+  button { min-height: 40px; }
+  button.icon { width: 40px; height: 40px; }
+  select { min-height: 40px; }
+  /* Board targets keep their measured geometry; only chrome buttons grow. */
+  .hotspot, .piece, .market-target, .move-count, .tile-preview { min-height: 0; }
+  .choice { min-height: 42px; padding: 9px 12px; }
+  .choice-fallback summary { display: flex; align-items: center; min-height: 40px; }
+  .tech-track-choice { min-height: 46px; }
+  .part-option { min-height: 44px; }
+  .player-board-head button { min-height: 38px; }
+  .build-card { width: 84px; min-height: 64px; }
+  .build-card img { height: 42px; }
+  .battle-back { display: grid; place-items: center; width: 40px; height: 40px; }
+}
+
+.board-viewport { height: min(64dvh, 690px); }
+.battle-chat { max-height: 70dvh; }
+#history-dialog, #faction-dialog, #reference-dialog, #new-game-dialog { max-height: 88dvh; }
+
+@media (max-width: 1180px) {
+  .board-viewport { height: 56dvh; }
+  .topbar {
+    position: static; gap: 8px 10px;
+    padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      8px max(12px, env(safe-area-inset-left));
+  }
+  .top-controls label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  #turn-order { display: none; }
+  .brand { display: none; }
+  .players-card .card-head { position: static; }
+  .battle-index, .battle-room { scroll-margin-top: 12px; }
+  .market-stage, .market-card.researching .market-stage { width: 100%; }
+}
+
+@media (max-width: 700px) {
+  body { min-height: 100dvh; }
+  .topbar {
+    position: static;
+    align-items: center;
+    gap: 6px;
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      8px max(10px, env(safe-area-inset-left));
+  }
+  .top-controls { order: 2; flex: 1 1 0; width: auto; gap: 5px; }
+  #game { order: 1; flex: 2 1 110px; min-width: 0; max-width: none; }
+  #seat { order: 2; flex: 1 1 84px; min-width: 0; max-width: none; }
+  #round { order: 3; }
+  .turn-status { order: 4; }
+  #s3-remaining { order: 5; }
+  #new-game { order: 6; }
+  select, input { font-size: 16px; }
+  .top-actions {
+    order: 3; width: 100%; margin-left: 0; align-self: center;
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    overscroll-behavior-x: contain; padding-bottom: 2px;
+  }
+  .top-actions::-webkit-scrollbar { display: none; }
+  .top-actions > * { flex: none; }
+  .table {
+    padding: 8px max(8px, env(safe-area-inset-right))
+      calc(24px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    gap: 8px;
+  }
+  .board-viewport { height: clamp(260px, 42dvh, 430px); }
+  .card-head { padding: 8px 10px; }
+  .board-hint { padding: 5px 10px; }
+  .tech-market { overflow-x: auto; overscroll-behavior-x: contain; }
+  .market-stage, .market-card.researching .market-stage { width: 100%; min-width: 540px; }
+  .faction-body { padding: 12px; }
+  .battle-chat { max-height: 60dvh; }
+  .toast {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 24px);
+  }
+
+  #history-dialog[open], #faction-dialog[open],
+  #reference-dialog[open], #new-game-dialog[open] {
+    width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh;
+    margin: 0; border: 0; border-radius: 0;
+    display: flex; flex-direction: column;
+  }
+  #history-dialog .sheet-head, #faction-dialog .sheet-head, #reference-dialog .sheet-head,
+  #new-game-dialog .sheet-head { border-radius: 0; }
+  .sheet-head {
+    padding-left: max(14px, env(safe-area-inset-left));
+    padding-right: max(14px, env(safe-area-inset-right));
+    padding-top: max(13px, env(safe-area-inset-top));
+  }
+  #history-dialog .history-list, #faction-dialog .faction-body, #reference-dialog #reference-body {
+    flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto;
+  }
+  #new-game-form { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
+  #new-game-form > p { padding-inline: 14px; }
+  #new-game-form label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+  #new-game-form input[type="checkbox"] { width: 20px; height: 20px; }
+  .sheet-foot { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+
+  .lightbox img:not(.wide) {
+    width: auto; max-width: none; height: auto; max-height: 82dvh;
+    margin-inline: auto;
+  }
+  .lightbox .close {
+    right: max(14px, env(safe-area-inset-right));
+    top: max(10px, env(safe-area-inset-top));
+  }
+}
+
+@media (max-width: 700px) and (orientation: landscape) {
+  .board-viewport { height: 62dvh; min-height: 220px; }
+}
+
+/* Phones held sideways are wider than the phone breakpoint but still short. */
+@media (max-height: 520px) and (pointer: coarse) {
+  .topbar { position: static; gap: 6px 10px; padding-block: 6px; }
+  .board-viewport { height: 60dvh; min-height: 200px; }
+}

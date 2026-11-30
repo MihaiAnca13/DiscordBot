@@ -149,6 +149,26 @@ def test_harvester_money_counts_before_bankruptcy(make_game):
     assert helper.checkBankrupt() is False
 
 
+def test_ready_for_upkeep_offers_bankruptcy_resolution_before_harvesters_produce(start_game, press):
+    game, channel = start_game(factions=["tur", "eri"])
+    player = game.get_player(1)
+    player.update({"money": 0, "money_pop_cubes": 13, "influence_discs": 10})
+    game.gamestate["peopleToCheckWith"] = [player["color"]]
+    game.update()
+    assert PlayerHelper(1, player).checkBankrupt()
+
+    press(channel, 1, "readyForUpkeep")
+
+    assert reload(game).gamestate["peopleToCheckWith"] == []
+    assert "runUpkeep" in buttons(channel)
+    assert any("would be bankrupt" in content for content, kwargs in channel.sent)
+    prompt = next(kwargs["view"] for content, kwargs in channel.sent if "would be bankrupt" in content)
+    choices = {button.custom_id for button in prompt.children}
+    assert "FCIDblue_removeInfluenceStart" in choices
+    assert "FCIDblue_deleteMsg" in choices
+    assert reload(game).get_player(1)["money"] == 0
+
+
 def test_harvester_placement_stores_the_planet_and_produces_at_upkeep(start_game, press):
     game, channel = start_game(factions=["tur", "eri"])
     for player in game.gamestate["players"].values():
@@ -187,6 +207,30 @@ def test_harvester_blocks_settling_its_planet(start_game, press):
     assert "201_scienceadv_0" not in PopulationButtons.findEmptyPopulation(state, state.get_player(1))
 
 
+def test_upkeep_reoffers_lost_harvester_allocations_without_resetting_them(start_game, press):
+    game, channel = start_game(factions=["tur", "eri"])
+    for player in game.gamestate["players"].values():
+        player["passed"] = True
+    game.update()
+    press(channel, 1, "runUpkeep")
+    replacement_channel = FakeChannel(channel.name)
+    state = reload(game)
+    state.gamestate["lastButtonTime"] = 0
+    state.update()
+
+    press(replacement_channel, 1, "runUpkeep")
+
+    choice = "FCIDblue_placeHarvester_201_scienceadv_0_science"
+    assert choice in buttons(replacement_channel)
+    press(replacement_channel, 1, choice)
+    player = reload(game).get_player(1)
+    assert len(player["harvester_placements"]) == 1
+    science = player["science"]
+    income = player["population_track"][player["science_pop_cubes"] - 1]
+    press(replacement_channel, 1, "runUpkeep")
+    assert reload(game).get_player(1)["science"] == science + income + 1
+
+
 def test_elimination_clears_the_harvester_placements(start_game, run):
     from Buttons.Influence import InfluenceButtons
     game, channel = start_game(factions=["tur", "eri"])
@@ -213,6 +257,21 @@ def test_a_second_placement_replaces_the_first_in_the_same_sector(start_game):
     assert Harvester.record(game, player, "201", "materialadv", 0, "material")
     assert len(player["harvester_placements"]) == 1
     assert player["harvester_placements"][0]["square"] == "materialadv"
+
+
+def test_two_harvesters_can_use_two_planets_of_the_same_type(start_game):
+    game, channel = start_game(factions=["tur", "eri"])
+    player = game.get_player(1)
+    game.gamestate["board"]["201"].update(player_ships=["blue-sb", "blue-sb"], material_pop=[0, 0])
+
+    assert Harvester.record(game, player, "201", "material", 0, "material")
+    assert Harvester.record(game, player, "201", "material", 1, "material")
+
+    assert len(player["harvester_placements"]) == 2
+    assert "201" not in dict(HarvesterButtons.pending_sectors(game, player))
+    materials = player["materials"]
+    Harvester.produce(game, player)
+    assert player["materials"] == materials + 2
 
 
 def test_a_grey_planet_asks_for_the_resource(make_game, run):
@@ -288,3 +347,34 @@ def test_a_weaponless_harvester_is_not_in_the_roll_order(make_game):
     assert all(owner != "teal" for _speed, owner in speeds)
     assert any(ship[1] == "sb" for ship in Combat.getCombatantShipsBySpeed(
         game, "teal", game.gamestate["board"]["202"]["player_ships"], "202"))
+
+
+def test_elimination_clears_the_exile_orbital_cube(start_game, run):
+    from Buttons.Influence import InfluenceButtons
+    game, channel = start_game(factions=["exl", "eri"])
+    player = game.get_player(1)
+    home = game.get_system_coord(player["home_planet"])
+    game.gamestate["board"][home]["orbital_pop"] = [1]
+    run(InfluenceButtons.eliminatePlayer(game, player, FakeInteraction(channel),
+                                         player_helper(game, "blue"), False))
+    assert game.gamestate["board"][home]["orbital_pop"] == [0]
+
+
+def test_a_second_harvester_planet_press_on_one_prompt_is_ignored(start_game, press):
+    from tests.fakes import FakeMessage
+    game, channel = start_game(factions=["tur", "eri"])
+    for player in game.gamestate["players"].values():
+        player["passed"] = True
+    game.update()
+    press(channel, 1, "runUpkeep")
+    choices = [button.custom_id for _content, kwargs in channel.sent
+               for button in getattr(kwargs.get("view"), "children", [])
+               if "_placeHarvester_201_" in button.custom_id]
+    assert len(choices) >= 2
+    message = FakeMessage()
+
+    press(channel, 1, choices[0], message)
+    press(channel, 1, choices[1], message)
+
+    placed = reload(game).get_player(1)["harvester_placements"]
+    assert [p["square"] for p in placed] == [choices[0].split("_")[3]]

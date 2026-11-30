@@ -82,6 +82,30 @@ def test_two_damage_weapon_becomes_one(make_game, run, no_random):
     assert reload(game).gamestate["board"]["202"]["damage_tracker"]["red-cru"] == 1
 
 
+def test_one_damage_dice_are_reduced_one_by_one_not_pooled(make_game, run, no_random):
+    game = combat_game(make_game, tur_parts=["iot", "nud"])  # two ion dice, 1 damage each
+    engage(game, "interceptor")
+    ch = channel()
+    no_random([6, 6])
+    inter = FakeInteraction(ch, custom_id="rollDice_202_teal_1_attacker")
+    run(Combat.rollDice(game, inter.data["custom_id"], inter))
+    assert reload(game).gamestate["board"]["202"]["damage_tracker"]["red-cru"] == 0
+
+
+def test_antimatter_die_is_reduced_before_it_splits(make_game, run, no_random):
+    game = combat_game(make_game, tur_parts=["anc", "nud"], red_ships=("red-drd",))
+    game.gamestate["players"]["1"]["military_tech"] = ["ans"]  # Antimatter Split
+    game.gamestate["players"]["2"]["dread_parts"] = ["hul", "hul", "hul", "hul"]  # survives 3 hits
+    game.update()
+    engage(game, "interceptor")
+    ch = channel()
+    no_random([6])
+    inter = FakeInteraction(ch, custom_id="rollDice_202_teal_1_attacker")
+    run(Combat.rollDice(game, inter.data["custom_id"], inter))
+    # the 4 damage die becomes 3, then splits into three 1 damage hits
+    assert reload(game).gamestate["board"]["202"]["damage_tracker"]["red-drd"] == 3
+
+
 def test_unengaged_class_keeps_its_damage(make_game, run, no_random):
     game = combat_game(make_game, tur_parts=["plc", "nus", "nud"], red_ships=("red-drd",))
     engage(game, "cruiser")
@@ -181,6 +205,7 @@ def test_missile_can_take_minus_one_damage(make_game, run, no_random, press):
     damage_id = next(cid for cid in buttons(ch) if "FCIDred_carapaceMissile_202_damage_" in cid)
     press(ch, 2, damage_id)
     assert reload(game).gamestate["board"]["202"]["damage_tracker"]["teal-cru"] == 3
+    assert any("chose Carapace Shields' -1 Damage" in content for content, _kwargs in ch.sent)
 
 
 def test_missile_minus_one_to_hit_keeps_full_damage(make_game, run, no_random, press):
@@ -192,6 +217,47 @@ def test_missile_minus_one_to_hit_keeps_full_damage(make_game, run, no_random, p
     run(Combat.rollDice(game, inter.data["custom_id"], inter))
     press(ch, 2, next(cid for cid in buttons(ch) if "FCIDred_carapaceMissile_202_hit_" in cid))
     assert reload(game).gamestate["board"]["202"]["damage_tracker"]["teal-cru"] == 4
+
+
+def test_missile_can_target_an_unshielded_class_without_a_penalty(make_game, run, no_random, press):
+    game = missile_game(make_game)
+    tile = game.gamestate["board"]["202"]
+    tile["player_ships"].append("teal-drd")
+    game.get_player(1)["dread_parts"] = ["hul"] * 5
+    engage(game, "cruiser")
+    ch = channel()
+    no_random([5])
+    run(Combat.rollDice(game, "rollDice_202_red_101_attacker", FakeInteraction(ch)))
+
+    choices = buttons(ch)
+    target = next(cid for cid in choices if "carapaceMissile_202_normal_" in cid)
+    assert target.endswith("_teal-drd")
+    assert all(not cid.endswith("_teal-drd") for cid in choices if "carapaceMissile_202_hit_" in cid)
+    press(ch, 2, target)
+
+    state = reload(game).gamestate["board"]["202"]
+    assert state["damage_tracker"]["teal-drd"] == 4
+    assert state["damage_tracker"].get("teal-cru", 0) == 0
+
+
+def test_pending_missiles_finish_when_an_earlier_die_destroys_the_last_target(make_game, run, no_random, press):
+    game = missile_game(make_game)
+    game.get_player(1)["cruiser_parts"] = ["hul"]
+    game.get_player(2)["cruiser_parts"] = ["anm", "anm", "elc", "nus", "nud", "hul"]
+    engage(game, "cruiser")
+    ch = channel()
+    no_random([6, 6])
+    run(Combat.rollDice(game, "rollDice_202_red_101_attacker", FakeInteraction(ch)))
+    choices = [cid for cid in offered_ids(FakeInteraction(ch))
+               if "FCIDred_carapaceMissile_202_damage_" in cid]
+    assert len(choices) == 2
+
+    for choice in choices:
+        press(ch, 2, choice)
+
+    state = reload(game).gamestate["board"]["202"]
+    assert "teal-cru" not in state["player_ships"]
+    assert not state.get("carapacePendingMissiles")
 
 
 def test_a_double_pressed_missile_choice_applies_once(make_game, run, no_random, press):
@@ -290,3 +356,38 @@ def test_unfinished_carapace_menu_closes_when_firing_starts(make_game, run, no_r
     new_id = f"carapaceToggle_202_interceptor_{token}"
     run(Carapace.toggle(game, game.get_player(1), FakeInteraction(ch), new_id))
     assert Carapace.engaged(game, "202", "teal", "interceptor")
+
+
+def test_a_missile_that_cannot_hit_does_not_ask_for_the_shield_choice(make_game, run, no_random):
+    game = missile_game(make_game)
+    engage(game, "cruiser")
+    ch = channel()
+    no_random([1])
+    inter = FakeInteraction(ch, custom_id="rollDice_202_red_101_attacker")
+    run(Combat.rollDice(game, inter.data["custom_id"], inter))
+
+    assert not any("carapaceMissile" in cid for cid in buttons(ch))
+
+
+def test_the_hit_prompt_shows_the_carapace_adjusted_damage(make_game, run):
+    game = combat_game(make_game, tur_ships=("teal-int", "teal-cru"), red_ships=("red-cru",))
+    engage(game, "interceptor")
+    ch = channel()
+    run(Combat.offerHitPrompt(game, FakeInteraction(ch), "202", "red",
+                              ["teal-int", "teal-cru"], 5, 2))
+
+    assert any("You will deal 1 to 2 damage" in content for content, _kwargs in ch.sent)
+
+
+def test_a_stale_roll_press_leaves_the_shield_choices_open(make_game, run):
+    game = combat_game(make_game)
+    run(Carapace.offer(game, channel(), "202"))
+    tile = game.gamestate["board"]["202"]
+    tile["rolledSteps"] = [[2, "teal"]]  # this step already rolled this round
+    game.update()
+    inter = FakeInteraction(channel())
+
+    run(Combat.rollDice(game, "rollDice_202_teal_2_attacker", inter))
+
+    assert "already rolled" in inter.channel.sent[-1][0]
+    assert not reload(game).gamestate["board"]["202"]["carapaceShields"]["teal"]["done"]

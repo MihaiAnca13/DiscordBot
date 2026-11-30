@@ -218,6 +218,8 @@ class InfluenceButtons:
         if not p1.get("influenceActionActive"):
             p1["influenceActionActive"] = True
             p1["influenceActionUsed"] = 0
+            p1["influenceActionReturned"] = 0
+            p1["influenceColonyShipsRefreshed"] = False
             game.update()
         await interaction.channel.send(f"{p1['player_name']} is using their turn to influence.")
         view.add_item(Button(label="Remove Influence", style=discord.ButtonStyle.red,
@@ -236,11 +238,12 @@ class InfluenceButtons:
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{p1['color']}_restartTurn"))
         await interaction.message.delete()
-        await interaction.channel.send(f"{p1['player_name']} you may remove up to {apt} disk{'s' if apt != 1 else ''}"
-                                       f" and influence up to {apt} space{'s' if apt != 1 else ''}. You may also"
-                                       " refresh colony ships or put down population at any time during this"
-                                       " resolution.",
-                                       view=view)
+        await interaction.channel.send(f"{p1['player_name']} you have {apt}"
+                                       f" Influence activation{'s' if apt != 1 else ''}."
+                                       " Each activation moves one disc from your track or a sector you control"
+                                       " to your track or an eligible sector. To relocate a disc, remove it first,"
+                                       " then add it. You may also refresh colony ships or put down population"
+                                       " during this action.", view=view)
 
     @staticmethod
     async def addInfluenceStart(game: GamestateHelper, p1, interaction: discord.Interaction):
@@ -260,7 +263,8 @@ class InfluenceButtons:
         from helpers.CombatHelper import Combat
         tileLoc = buttonID.split("_")[1]
         if (p1.get("influenceActionActive")
-                and p1.get("influenceActionUsed", 0) >= FactionData.action_apt(p1, "influence", 2)):
+                and p1.get("influenceActionUsed", 0) >= FactionData.action_apt(p1, "influence", 2)
+                and not p1.get("influenceActionReturned", 0)):
             await interaction.channel.send(f"{p1['player_name']} has no Influence Activations left this action.")
             return
         offer = game.gamestate.get("influenceOffers", {}).get(tileLoc)
@@ -280,7 +284,10 @@ class InfluenceButtons:
         game.gamestate.get("influenceOffers", {}).pop(tileLoc, None)
         game.add_control(p1["color"], tileLoc)
         if p1.get("influenceActionActive"):
-            p1["influenceActionUsed"] = p1.get("influenceActionUsed", 0) + 1
+            if p1.get("influenceActionReturned", 0):
+                p1["influenceActionReturned"] -= 1
+            else:
+                p1["influenceActionUsed"] = p1.get("influenceActionUsed", 0) + 1
             game.update()
         await interaction.channel.send(f"{p1['player_name']} acquired control of {tileLoc}.")
         await PopulationButtons.offerAncientsCube(game, p1, interaction, tileLoc)
@@ -291,14 +298,21 @@ class InfluenceButtons:
 
     @staticmethod
     async def refreshPopShips(game: GamestateHelper, player, interaction: discord.Interaction, buttonID: str):
+        if not player.get("influenceActionActive") or player.get("influenceColonyShipsRefreshed"):
+            await interaction.followup.send("Colony ships can only be refreshed once per Influence action.",
+                                            ephemeral=True)
+            return
         count = FactionData.of(player).get("influence_colony_ships", 2)
+        player["influenceColonyShipsRefreshed"] = True
         numShips = game.refresh_colony_ships(game.get_player_from_color(player["color"]), count)
         view = View.from_message(interaction.message)
         for button in view.children:
             if buttonID in button.custom_id:
                 view.remove_item(button)
-        await interaction.channel.send(f"{player['player_name']} now has {numShips}"
-                                       f" colony ship{'s' if numShips == 1 else ''} available to use.")
+        ability = "Few in Number: " if FactionData.of(player).get("artwork") == "vorlons" else ""
+        await interaction.channel.send(f"{ability}{player['player_name']} now has {numShips}"
+                                       f" colony ship{'s' if numShips != 1 else ''} available to use."
+                                       f" This action's refresh allowance ({count}) has been used.")
         await interaction.message.edit(view=view)
 
     @staticmethod
@@ -306,6 +320,8 @@ class InfluenceButtons:
                                     player_helper: PlayerHelper):
         player_helper.stats.pop("influenceActionActive", None)
         player_helper.stats.pop("influenceActionUsed", None)
+        player_helper.stats.pop("influenceActionReturned", None)
+        player_helper.stats.pop("influenceColonyShipsRefreshed", None)
         player_helper.spend_influence_on_action("influence")
         game.update_player(player_helper)
         await TurnButtons.finishAction(player, game, interaction, player_helper)
@@ -344,11 +360,13 @@ class InfluenceButtons:
         game.remove_control(p1["color"], tileLoc)
         if player is not None and delete and player.get("influenceActionActive"):
             player["influenceActionUsed"] = player.get("influenceActionUsed", 0) + 1
+            player["influenceActionReturned"] = player.get("influenceActionReturned", 0) + 1
             game.update()
         await interaction.channel.send(f"{p1['player_name']} lost control of {tileLoc}.")
         if soulCaptured:
             game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
-            await interaction.channel.send(f"{player['player_name']} captured a soul from the destroyed sector.")
+            await interaction.channel.send(
+                PlayerHelper.wraith_soul_message(player, game.get_tile_label(tileLoc)))
         for pop in PopulationButtons.findFullPopulation(game, tileLoc):
             neutralCubes, orbitalCubes = game.remove_pop([f"{pop}_pop"], tileLoc,
                                                          game.get_player_from_color(p1["color"]), graveYard)
@@ -404,24 +422,10 @@ class InfluenceButtons:
                 continue
             if game.gamestate["board"][tile]["owner"] == player_color:
                 game.gamestate["board"][tile]["owner"] = 0
-                if len(game.gamestate["board"][tile]["money_pop"]) > 0:
-                    game.gamestate["board"][tile]["money_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["science_pop"]) > 0:
-                    game.gamestate["board"][tile]["science_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["material_pop"]) > 0:
-                    game.gamestate["board"][tile]["material_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["neutral_pop"]) > 0:
-                    game.gamestate["board"][tile]["neutral_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["moneyadv_pop"]) > 0:
-                    game.gamestate["board"][tile]["moneyadv_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["scienceadv_pop"]) > 0:
-                    game.gamestate["board"][tile]["scienceadv_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["materialadv_pop"]) > 0:
-                    game.gamestate["board"][tile]["materialadv_pop"][0] = 0
-                if len(game.gamestate["board"][tile]["neutraladv_pop"]) > 0:
-                    game.gamestate["board"][tile]["neutraladv_pop"][0] = 0
-                if len(game.gamestate["board"][tile].get("disc_pop", [])) > 0:
-                    game.gamestate["board"][tile]["disc_pop"][0] = 0
+                # every population square, the Exiles' orbital included
+                for key, squares in game.gamestate["board"][tile].items():
+                    if key.endswith("_pop") and squares:
+                        squares[0] = 0
             game.gamestate["board"][tile]["player_ships"] = [e
                                                             for e in game.gamestate["board"][tile]["player_ships"]
                                                             if (player_color not in e or "mon" in e or "orb" in e)]

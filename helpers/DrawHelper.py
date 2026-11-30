@@ -10,7 +10,7 @@ from discord.ui import View, Button
 from helpers import FactionData
 from helpers.ImageCache import ImageCacheHelper
 from helpers.PlayerHelper import PlayerHelper
-from helpers.ShipHelper import PlayerShip
+from helpers.ShipHelper import PlayerShip, ship_damage_slots
 
 
 _properties_cache = {}
@@ -351,17 +351,20 @@ class DrawHelper:
                 warppath = "images/resources/all_boards/Warp_picture.png"
                 warp_mask = self.use_image(warppath)
                 tile_image.paste(warp_mask, (int(20 * mult), int(140 * mult)), mask=warp_mask)
-            def paste_ships(ship_tile, ship_pos):
+            def paste_ships(ship_tile):
                 counts = {}  # To track counts for each ship type
-                countsShips = {}
+                damage_by_ship = {}
+                damage_markers = []
                 for ship in ship_tile["player_ships"]:
                     if "-" not in ship:
                         continue
                     ship_type = ship.split("-")[1]  # Extract ship type
                     size = int(70 * mult)
-                    if ship not in countsShips:
-                        countsShips[ship] = 0
-                    countsShips[ship] += int(10 * mult)
+                    unit = ship.removesuffix("adv")
+                    if unit not in damage_by_ship:
+                        damage_by_ship[unit] = iter(damage for damage in ship_damage_slots(ship_tile, unit)
+                                                    if damage is not None)
+                    damage = next(damage_by_ship[unit])
                     if ship_type in ["gcds", "gcdsadv", "anc", "ancadv", "grd", "grdadv"]:
                         ship = ship_type.replace("adv", "")
                         ship_type = "ai"
@@ -397,34 +400,20 @@ class DrawHelper:
                     if "sb" in ship_type:
                         yCordToUse -= 30
 
-                    tile_image.paste(ship_image,
-                                     (int(345 / 1024 * mult * xCordToUse + (counts[ship_type] - size / 2)),
-                                      int(345 / 1024 * mult * yCordToUse + (counts[ship_type] - size / 2))),
-                                     mask=ship_image)
+                    x = int(345 / 1024 * mult * xCordToUse + counts[ship_type] - size / 2)
+                    y = int(345 / 1024 * mult * yCordToUse + counts[ship_type] - size / 2)
+                    tile_image.paste(ship_image, (x, y), mask=ship_image)
+                    damage_markers.extend((x + int((15 + 10 * marker) * mult), y + int(35 * mult))
+                                          for marker in range(damage))
                     counts[ship_type] += int(10 * mult)
                     if ship_type == "ai":
                         counts[ship_type] += int(20 * mult)
-                for key, value in countsShips.items():
-                    damage = 0
-                    ship_type = "ai"
-                    if "ai-" not in key:
-                        ship_type = key.split("-")[1]
-
-                    coords = ship_tile[ship_type.replace("adv", "") + "_snap"]
-                    if "damage_tracker" in self.gamestate["board"][ship_pos]:
-                        if key in self.gamestate["board"][ship_pos]["damage_tracker"]:
-                            damage = self.gamestate["board"][ship_pos]["damage_tracker"][key]
-                    if damage > 0:
-                        for count in range(damage):
-                            damage_image = self.use_image("images/resources/components/basic_ships/marker_damage.png")
-                            tile_image.paste(damage_image,
-                                             (int(345 / 1024 * mult * coords[0] + value - size / 2 +
-                                                  10 * count * mult + 15 * mult),
-                                              int(345 / 1024 * mult * coords[1] + value - size / 2 + 35 * mult)),
-                                             mask=damage_image)
-
+                if damage_markers:
+                    damage_image = self.use_image("images/resources/components/basic_ships/marker_damage.png")
+                    for location in damage_markers:
+                        tile_image.paste(damage_image, location, mask=damage_image)
             if len(tile.get("player_ships", [])) > 0:
-                paste_ships(tile, position)
+                paste_ships(tile)
             if "nebula_internal" in tile:
                 for sib in tile["nebula_internal"]:
                     sib_tile = self.gamestate["board"][sib]
@@ -435,7 +424,7 @@ class DrawHelper:
                         tile_image.paste(discTile, (int(diamond[0] - discTile.width / 2),
                                                     int(diamond[1] - discTile.height / 2)), mask=discTile)
                     if len(sib_tile.get("player_ships", [])) > 0:
-                        paste_ships(sib_tile, sib)
+                        paste_ships(sib_tile)
 
             def paste_resourcecube(tile, tile_image, resource_type, color, disc_center):
                 if tile.get(f"{resource_type}_pop", 0):
@@ -457,8 +446,8 @@ class DrawHelper:
                             pop_image = self.use_image(pop_path)
                             if resource_type == "orbital":
                                 coords = tile["orb_snap"]
-                            elif resource_type == "disc":
-                                coords = disc_center
+                            elif resource_type == "disc" or (tile.get("sector") == "277" and resource_type == "moneyadv"):
+                                coords = disc_center if resource_type == "disc" else tile[f"{resource_type}{x + 1}_snap"]
                                 alpha = pop_image.getchannel("A")
                                 outlined_cube = Image.new("RGBA", pop_image.size, (235, 235, 235))
                                 outlined_cube.putalpha(alpha.filter(ImageFilter.MaxFilter(9)))
@@ -519,6 +508,15 @@ class DrawHelper:
                     draw.ellipse((x - radius + ring, y - radius + ring,
                                   x + radius - ring, y + radius - ring),
                                  outline=(0, 0, 0), width=border)
+            engaged = [(color, ship_class)
+                       for color, state in tile.get("carapaceShields", {}).items()
+                       for ship_class in ("interceptor", "cruiser", "dread", "starbase")
+                       if state.get(ship_class)]
+            if engaged:
+                label = ", ".join(f"{ship_class} ({color})" for color, ship_class in engaged)
+                shield_font = ImageFont.truetype("images/resources/arial.ttf", size=int(18 * mult))
+                draw.text((int(20 * mult), int(20 * mult)), f"Carapace Shields: {label}",
+                          (255, 255, 255), font=shield_font, stroke_width=3, stroke_fill=(0, 0, 0))
             if tile.get("type") == "nebula":
                 tile_image = tile_image.rotate(rotation)
                 self.label_nebula_subsectors(tile_image, position, rotation)
@@ -666,6 +664,8 @@ class DrawHelper:
             return "+1 BUI"
         if action in ("build", "move") and FactionData.has(player, "infinite_possibilities"):
             return "+1 UPG"
+        if action == "research" and FactionData.has(player, "organic_tech"):
+            return "1* UPG"
         return None
 
     @staticmethod
@@ -1047,6 +1047,13 @@ class DrawHelper:
         # the Horde's four slots sit on every other printed position
         step = 6 // (len(FactionData.tech_track_display(player)) - 1)
         for row, tech_type in enumerate(("military", "grid", "nano")):
+            if FactionData.has(player, "tech_masters"):
+                # The supplied Vorlons board overprints 6 and 9 in the last discount badge.
+                center = (origin[0] + int(2293 * scale), origin[1] + int((275 + 386 * row) * scale))
+                draw.ellipse((center[0] - 27, center[1] - 27, center[0] + 27, center[1] + 27),
+                             fill="black", outline=(225, 160, 190), width=3)
+                draw.text(center, "-9", fill="white", font=ImageFont.truetype("images/resources/arial.ttf", 35),
+                          anchor="mm")
             printed = FactionData.BY_NAME.get(player["name"], {}).get(f"{tech_type}_tech", [])
             for index, tech in enumerate(player[f"{tech_type}_tech"]):
                 if index < len(printed) and printed[index] == tech:
@@ -1155,6 +1162,12 @@ class DrawHelper:
             letX = letX -15
         text_drawable_image.text((letX, 165), str(publicPoints), color, font=font,
                                  stroke_width=stroke_width, stroke_fill=stroke_color)
+        bonus = self.centre_bonus(player)
+        if bonus:
+            ability = "Pride" if FactionData.has(player, "solitary_hunter") else "Centre"
+            text_drawable_image.text((280, 235), f"{ability}: +{bonus} VP", fill="white",
+                                     font=ImageFont.truetype("images/resources/arial.ttf", size=26),
+                                     stroke_width=1, stroke_fill="black")
         
         colonyPath = "images/resources/components/all_boards/colony_ship.png"
         colonyShip = self.use_image(colonyPath)
@@ -1514,6 +1527,29 @@ class DrawHelper:
             process_parts(player["starbase_parts"], sbCoord,referenceX,sizeOfSquare,"starbase", slot_cells.get("sb"))
 
         draw = ImageDraw.Draw(context)
+        chip_font = ImageFont.truetype("images/resources/arial.ttf", size=15)
+        for index, ship in enumerate(["int", "cru", "drd", "sb"]):
+            if ship == "int" and not player.get("interceptor_parts"):
+                continue
+            ship_key = PlayerHelper.blueprint_key(ship)
+            chips = []
+            if player.get(f"base_{ship_key}_comp", 0):
+                chips.append(f"+{player[f'base_{ship_key}_comp']} CMP")
+            if player.get(f"base_{ship_key}_hull", 0):
+                chips.append(f"+{player[f'base_{ship_key}_hull']} HULL")
+            if player.get(f"base_{ship_key}_nrg", 0):
+                chips.append(f"{player[f'base_{ship_key}_nrg']} PWR")
+            origin_x = 2250 + 550 * index + (161 if ship == "sb" else 0) + 16
+            for chip_index, chip in enumerate(chips):
+                x = origin_x + chip_index * 78
+                y = 470
+                draw.rounded_rectangle((x, y, x + 70, y + 24), radius=5,
+                                       fill=(25, 38, 55), outline=(225, 225, 225), width=2)
+                draw.text((x + 35, y + 12), chip, (255, 255, 255), font=chip_font, anchor="mm")
+                if regions is not None:
+                    regions.append({"ship": {"int": "interceptor", "cru": "cruiser",
+                                             "drd": "dreadnought", "sb": "starbase"}[ship],
+                                    "kind": "chip", "x": x, "y": y, "width": 70, "height": 24})
         for ship, cells in slot_cells.items():
             # Spine Cannon slots keep the board's red (cannon) and yellow (augment) frame over the part
             # the augment frame sits below the cannon's, wrapping down past its slot as printed
@@ -1543,6 +1579,24 @@ class DrawHelper:
 
 
         
+
+    def centre_bonus(self, player):
+        color = player["color"]
+        vp = FactionData.of(player)
+        tile_map = self.gamestate["board"]
+        centre = next((tile for tile in tile_map.values() if tile.get("sector") == "001"), None)
+        if centre and isinstance(centre.get("owner"), str):
+            owner = centre["owner"]
+            allied = owner == color
+            if not allied:
+                owner_player = next((p for p in self.gamestate.get("players", {}).values()
+                                     if p.get("color") == owner), None)
+                if owner_player:
+                    from helpers.GamestateHelper import areAlliedByPlayer
+                    allied = areAlliedByPlayer(player, owner_player)
+            if allied and (owner == color or vp.get("vp_per_centre_allies", True)):
+                return vp.get("vp_per_centre", 0)
+        return 0
 
     def get_public_points(self, player, showPrivateRegardless:bool):
         points = 0
@@ -1580,18 +1634,7 @@ class DrawHelper:
             count = len(player.get(tType, []))
             if count < len(tech_vp):
                 points += tech_vp[count]
-        centre = next((tile for tile in tile_map.values() if tile.get("sector") == "001"), None)
-        if centre and isinstance(centre.get("owner"), str):
-            owner = centre["owner"]
-            allied = owner == color
-            if not allied:
-                owner_player = next((p for p in self.gamestate.get("players", {}).values()
-                                     if p.get("color") == owner), None)
-                if owner_player:
-                    from helpers.GamestateHelper import areAlliedByPlayer
-                    allied = areAlliedByPlayer(player, owner_player)
-            if allied and (owner == color or vp.get("vp_per_centre_allies", True)):
-                points += vp.get("vp_per_centre", 0)
+        points += self.centre_bonus(player)
         if "disc_tiles_for_points" in player:
             points += player["disc_tiles_for_points"] * 2
         points += vp.get("discovery_part_vp", 0) * PlayerHelper.installed_discovery_part_count(player)

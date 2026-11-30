@@ -145,7 +145,6 @@ def test_obg_endpoint_calls_launch_with_the_guild_members(monkeypatch, tmp_path)
 
     with patch("webui.server.launch_game", new=AsyncMock(return_value={
         "id": "aeb3", "tabletalk_url": "t", "actions_url": "a",
-        "community_sheets": {}, "faction_thread": None, "drawing": None,
     })) as launch:
         response = asyncio_run(app.api_obg_create_game(_request(VALID_BODY, "secret")))
 

@@ -1,6 +1,6 @@
-import asyncio
 import discord
 from Buttons.Draft import DraftButtons
+from Buttons.FactionSheet import FactionSheet
 import config
 from helpers.GameLock import game_lock
 from discord.ext import commands
@@ -11,6 +11,9 @@ from helpers.GamestateHelper import GamestateHelper
 from helpers import FactionData
 
 
+FACTION_REFERENCE_THREAD = "Faction Reference"
+
+
 async def faction_autocomplete(interaction: discord.Interaction, current: str):
     """Discord caps choices at 25 per option; autocomplete keeps the whole faction list."""
     current = current or ""
@@ -18,79 +21,19 @@ async def faction_autocomplete(interaction: discord.Interaction, current: str):
             if current.lower() in choice.name.lower()][:25]
 
 
-class CommunitySheetManager:
-    def __init__(self, channel, drawing, sheets):
-        self.channel = channel
-        self.drawing = drawing
-        self.sheets = sheets
-        self.button_message = None
-        self.lock = asyncio.Lock()
-
-    async def publish_button(self):
-        self.button_message = await self.channel.send(
-            "Need a community faction sheet?", view=CommunitySheetButtonView(self))
-
-    async def post_sheet(self, faction_key):
-        async with self.lock:
-            await self.button_message.edit(view=None)
-            message, board_file = self.sheets[faction_key]
-            board_path = "images/resources/components/factions/" + board_file
-            await self.channel.send(message, file=self.drawing.get_file(board_path))
-            await self.publish_button()
-
-
-class CommunitySheetButtonView(discord.ui.View):
-    def __init__(self, manager):
-        super().__init__(timeout=10080 * 60)
-        self.manager = manager
-
-    @discord.ui.button(label="Request community sheet", style=discord.ButtonStyle.blurple,
-                       custom_id="community_sheet:request")
-    async def request_sheet(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await present_community_sheet_picker(interaction, self.manager)
-
-
-class CommunitySheetSelectView(discord.ui.View):
-    def __init__(self, manager):
-        super().__init__(timeout=180)
-        self.manager = manager
-        options = [discord.SelectOption(
-            label=message.splitlines()[0].removeprefix("# ")[:100], value=key)
-            for key, (message, _) in manager.sheets.items()]
-        select = discord.ui.Select(placeholder="Select a faction", options=options,
-                                   custom_id="community_sheet:select")
-        select.callback = self.select_faction
-        self.add_item(select)
-
-    async def select_faction(self, interaction: discord.Interaction):
-        faction_key = interaction.data["values"][0]
-        await interaction.response.defer(ephemeral=True)
-        await self.manager.post_sheet(faction_key)
-        await interaction.followup.send("Added the faction sheet to the reference thread.", ephemeral=True)
-
-
-async def present_community_sheet_picker(interaction, manager):
-    await interaction.response.send_message(
-        "Choose a community faction:",
-        view=CommunitySheetSelectView(manager),
-        ephemeral=True)
-
-
 class SetupCommands(commands.GroupCog, name="setup"):
-    community_sheet_managers = {}
-
     def __init__(self, bot):
         self.bot = bot
 
     @app_commands.command(name="faction_sheet")
     async def faction_sheet(self, interaction: discord.Interaction):
-        manager = self.community_sheet_managers.get(interaction.channel_id)
-        if manager is None:
+        if not (isinstance(interaction.channel, discord.Thread)
+                and interaction.channel.name == FACTION_REFERENCE_THREAD):
             await interaction.response.send_message(
                 "Community faction sheets are available from the Faction Reference thread.",
                 ephemeral=True)
             return
-        await present_community_sheet_picker(interaction, manager)
+        await FactionSheet.present_picker(interaction)
     ai_choices = [app_commands.Choice(name="Default", value="def"),
                   app_commands.Choice(name="Advanced", value="adv"),
                   app_commands.Choice(name="Worlds Apart", value="wa"),
@@ -300,11 +243,6 @@ class SetupCommands(commands.GroupCog, name="setup"):
                 alliances=alliances,
                 community_factions=community_factions,
             )
-            if launch["community_sheets"]:
-                sheet_manager = CommunitySheetManager(launch["faction_thread"], launch["drawing"],
-                                                      launch["community_sheets"])
-                self.community_sheet_managers[launch["faction_thread"].id] = sheet_manager
-                await sheet_manager.publish_button()
             await interaction.followup.send("\n".join(["New game created! Here are the channels:",
                                                        launch["tabletalk_url"], launch["actions_url"]]))
             if isinstance(interaction.channel, discord.Thread):

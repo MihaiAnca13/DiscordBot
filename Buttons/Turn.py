@@ -80,6 +80,13 @@ class TurnButtons:
     async def endTurn(player, game: GamestateHelper, interaction: discord.Interaction):
         if await ResearchButtons.has_unpaid_research(player, interaction):
             return
+        if player["color"] not in game.gamestate.get("activePlayerColor", []):
+            try:
+                await interaction.message.delete()
+            except discord.NotFound:
+                pass
+            await interaction.followup.send("That turn has already ended.", ephemeral=True)
+            return
         from helpers.CombatHelper import Combat
         from Buttons.Influence import InfluenceButtons
         await InfluenceButtons.declinePendingInfluence(game, player, interaction)
@@ -148,7 +155,8 @@ class TurnButtons:
             if TurnButtons.noOneElsePassed(player, game):
                 gain = 1 if FactionData.has(player, "all_that_glitters") else 2
                 player_helper.adjust_money(gain)
-                await interaction.channel.send(f"{player['player_name']} you gained {gain} money"
+                ability = "All That Glitters: " if FactionData.has(player, "all_that_glitters") else ""
+                await interaction.channel.send(f"{ability}{player['player_name']} you gained {gain} money"
                                                " and the first player marker for next round for passing first.")
                 player_helper.setFirstPlayer(True)
                 for p2 in game.gamestate["players"]:
@@ -234,6 +242,31 @@ class TurnButtons:
         await interaction.channel.send(msg2)
 
     @staticmethod
+    async def offerBankruptcyResolution(interaction: discord.Interaction, p1: PlayerHelper):
+        view = View()
+        trade_value = p1.stats['trade_value']
+        view.add_item(Button(label="Remove Control of A Sector", style=discord.ButtonStyle.blurple,
+                             custom_id=f"FCID{p1.stats['color']}_removeInfluenceStart"))
+        for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
+                                            ("science", discord.ButtonStyle.gray)]:
+            if p1.stats[resource_type] >= trade_value:
+                view.add_item(Button(label=f"Trade {trade_value} {resource_type.capitalize()}",
+                                     style=button_style,
+                                     custom_id=f"FCID{p1.stats['color']}_tradeAtRatio_{resource_type}_money"))
+        if p1.stats["colony_ships"] > 0 and FactionData.has(p1.stats, "colony_ship_resources"):
+            emojiC = Emoji.getEmojiByName("colony_ship")
+            view.add_item(Button(label="Get 1 Money", style=discord.ButtonStyle.red, emoji=emojiC,
+                                 custom_id=f"FCID{p1.stats['color']}_magColShipForResource_money"))
+        view.add_item(Button(label="Done Resolving", style=discord.ButtonStyle.red,
+                             custom_id=f"FCID{p1.stats['color']}_deleteMsg"))
+        message = (f"It appears that {p1.name} would be bankrupt (negative money). "
+                   f"They currently have {p1.stats['money']} money and will get {p1.money_income()} in income, "
+                   f"but they owe {p1.upkeepCosts()} money. "
+                   "Please adjust the money or systems controlled so that upkeep"
+                   " can be run without the player entering negative money")
+        await interaction.channel.send(message, view=view)
+
+    @staticmethod
     async def readyForUpkeep(game: GamestateHelper, player, interaction: discord.Interaction, p1: PlayerHelper):
         from Buttons.Influence import InfluenceButtons
         color = player["color"]
@@ -244,30 +277,12 @@ class TurnButtons:
                 f"{', '.join(pending)} before marking ready for upkeep. "
                 "Use the buttons in that sector's thread.")
             return
-        game.removeFromKey("peopleToCheckWith", color)
+        if color in game.gamestate.get("peopleToCheckWith", []):
+            game.removeFromKey("peopleToCheckWith", color)
+            game.gamestate.setdefault("readyForUpkeep", []).append(color)
+            game.update()
         if p1.checkBankrupt():
-            view = View()
-            trade_value = p1.stats['trade_value']
-            view.add_item(Button(label="Remove Control of A Sector", style=discord.ButtonStyle.blurple,
-                                 custom_id=f"FCID{player['color']}_removeInfluenceStart"))
-            for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
-                                                ("science", discord.ButtonStyle.gray)]:
-                if p1.stats[resource_type] >= trade_value:
-                    view.add_item(Button(label=f"Trade {trade_value} {resource_type.capitalize()}",
-                                         style=button_style,
-                                         custom_id=f"FCID{p1.stats['color']}_tradeAtRatio_{resource_type}_money"))
-            if p1.stats["colony_ships"] > 0 and FactionData.has(p1.stats, "colony_ship_resources"):
-                emojiC = Emoji.getEmojiByName("colony_ship")
-                view.add_item(Button(label="Get 1 Money", style=discord.ButtonStyle.red, emoji=emojiC,
-                                     custom_id=f"FCID{p1.stats['color']}_magColShipForResource_money"))
-            view.add_item(Button(label="Done Resolving", style=discord.ButtonStyle.red,
-                                 custom_id=f"FCID{player['color']}_deleteMsg"))
-            message = (f"It appears that {p1.name} would be bankrupt (negative money). "
-                       f"They currently have {p1.stats['money']} money and will get {p1.money_income()} in income, "
-                       f"but they owe {p1.upkeepCosts()} money. "
-                       "Please adjust the money or systems controlled so that upkeep"
-                       " can be run without the player entering negative money")
-            await interaction.channel.send(message, view=view)
+            await TurnButtons.offerBankruptcyResolution(interaction, p1)
         msg = f"{player['player_name']} has marked themselves as ready for upkeep."
         if len(game.gamestate["peopleToCheckWith"]) > 0:
             msg += " Still waiting on the following factions to press the ready for upkeep button:\n"
@@ -284,6 +299,7 @@ class TurnButtons:
     @staticmethod
     async def runUpkeep(game: GamestateHelper, interaction: discord.Interaction):
         from helpers.CombatHelper import Combat
+        from Buttons.DiscoveryTile import DiscoveryTileButtons
         # Upkeep clears every pass, so this stops a stale or queued second press from running another round.
         if not game.is_everyone_passed():
             await interaction.channel.send("Not everyone has passed, so upkeep has already run or can't run yet.")
@@ -304,6 +320,23 @@ class TurnButtons:
             msg = (" Some influence discs still have to be placed or declined in the Combat Phase:\n")
             for pos, offer in pending.items():
                 msg += f"Tile {pos}: {', '.join(offer['colors'])}\n"
+            await interaction.channel.send(msg)
+            return
+        # The Combat Phase ends here, so no Discovery Tile answer may wait for the next round's tech draw.
+        await Combat.settleDiscoveryTiles(game, interaction.channel, force=True)
+        await DiscoveryTileButtons.reofferPendingPrompts(game, interaction.channel)
+        claims = Combat.pendingDiscoveryClaims(game)
+        choices = DiscoveryTileButtons.pendingDiscChoices(game)
+        resolutions = game.gamestate.get("pendingDiscoveryResolutions", {})
+        if claims or choices or resolutions:
+            msg = " Discovery tiles still have to be claimed or chosen before upkeep can run:\n"
+            for pos in claims:
+                color = Combat.discoveryClaimant(game, pos)
+                msg += f"Tile {pos}: {game.getPlayerObjectFromColor(color)['player_name']}\n"
+            for pos in choices:
+                msg += f"Tile {pos}: the Atlantians still have to choose between the two tiles they drew\n"
+            for pos, color in resolutions.items():
+                msg += f"Tile {pos}: {game.getPlayerObjectFromColor(color)['player_name']} must resolve the discovery tile\n"
             await interaction.channel.send(msg)
             return
         round_num = game.gamestate.get("roundNum", 0)
@@ -328,6 +361,8 @@ class TurnButtons:
             if pending:
                 await interaction.channel.send("Waiting for Harvester allocations from: "
                                                + ", ".join(player["player_name"] for player in pending) + ".")
+                for player in pending:
+                    await HarvesterButtons.startPlace(game, player, interaction)
                 return
         for player in game.gamestate["players"]:
             if game.gamestate["players"][player].get("eliminated"):
@@ -338,35 +373,13 @@ class TurnButtons:
                 await interaction.channel.send(f"{p1.stats['player_name']}'s Harvesters produced "
                                                f"{', '.join(harvested)}.")
             if p1.checkBankrupt():
-                view = View()
-                trade_value = p1.stats['trade_value']
-                view.add_item(Button(label="Remove Control of A Sector", style=discord.ButtonStyle.blurple,
-                                     custom_id=f"FCID{p1.stats['color']}_removeInfluenceStart"))
-                for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
-                                                    ("science", discord.ButtonStyle.gray)]:
-                    if p1.stats[resource_type] >= trade_value:
-                        view.add_item(Button(label=f"Trade {trade_value} {resource_type.capitalize()}",
-                                             style=button_style,
-                                             custom_id=f"FCID{p1.stats['color']}_tradeAtRatio_{resource_type}_money"))
-                if p1.stats["colony_ships"] > 0 and FactionData.has(p1.stats, "colony_ship_resources"):
-                    emojiC = Emoji.getEmojiByName("colony_ship")
-                    view.add_item(Button(label="Get 1 Money", style=discord.ButtonStyle.red, emoji=emojiC,
-                                         custom_id=f"FCID{p1.stats['color']}_magColShipForResource_money"))
-                view.add_item(Button(label="Done Resolving", style=discord.ButtonStyle.red,
-                                     custom_id=f"FCID{game.get_player(player)['color']}_deleteMsg"))
-                message = (f"It appears that {p1.name} would be bankrupt (negative money). "
-                           f"They currently have {p1.stats['money']} money and will get {p1.money_income()} in income, "
-                           f"but they owe {p1.upkeepCosts()} money. "
-                           "Please adjust the money or systems controlled so that upkeep"
-                           " can be run without the player entering negative money")
-                await interaction.channel.send(message, view=view)
+                await TurnButtons.offerBankruptcyResolution(interaction, p1)
                 return
         if "actions" in interaction.channel.name:
             for thread in interaction.channel.threads:
                 if "Round" in thread.name:
                     asyncio.create_task(thread.edit(archived=True))
-        # The Combat Phase ends here: hand out any Discovery Tiles still claimable.
-        await Combat.settleDiscoveryTiles(game, interaction.channel)
+        game.gamestate["readyForUpkeep"] = []
         await game.upkeep(interaction)
         drawing = DrawHelper(game.gamestate)
         game.saveEndRound()
@@ -434,6 +447,7 @@ class TurnButtons:
     def startNewTurn(player, game: GamestateHelper):
         """Open Alliance leaving until the player takes an action or passes."""
         player["allianceLeaveClosed"] = False
+        player.pop("actionFinished", None)
         game.gamestate["activePlayerColor"] = [player["color"]]
         game.update()
 
@@ -613,6 +627,8 @@ class TurnButtons:
         player_helper.adjust_money(-cost)
         player_helper.stats["midasBoost"] = action
         game.update_player(player_helper)
+        await interaction.channel.send(f"{player['player_name']} paid {cost} money for Midas Touch:"
+                                       f" +1 {action.capitalize()} activation.")
         if action == "explore":
             await ExploreButtons.startExplore(game, player, player_helper, interaction, "startExplore")
         elif action == "research":
@@ -677,20 +693,28 @@ class TurnButtons:
                            player_helper: PlayerHelper):
         if await ResearchButtons.has_unpaid_research(player, interaction):
             return
+        player_helper.stats.pop("pulsarBuild", None)
         if interaction.message is not None:
             try:
                 await interaction.message.delete()
             except discord.NotFound:
                 print(f"Message {interaction.message.id} was already deleted.")
+        if player.get("actionFinished"):
+            await interaction.followup.send("That action has already finished. Use the End Turn prompt.",
+                                            ephemeral=True)
+            return
+        player_helper.stats["actionFinished"] = True
         player_helper.stats["allianceLeaveClosed"] = True
         player_helper.stats.pop("influenceActionActive", None)
         player_helper.stats.pop("influenceActionUsed", None)
+        player_helper.stats.pop("influenceActionReturned", None)
+        player_helper.stats.pop("influenceColonyShipsRefreshed", None)
         if FactionData.has(player, "phase_technology"):
             player_helper.stats.pop("phaseBuildsThisAction", None)
             player_helper.stats.pop("phaseSwappedThisAction", None)
         for key in ("midasBoost", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
-                    "researchUpgrade"):
+                    "researchUpgrade", "exploreFinishMessage"):
             player_helper.stats.pop(key, None)
         game.update_player(player_helper)
         await TurnButtons.checkTraitor(game, player, interaction, player_helper)

@@ -91,6 +91,7 @@ def test_faction_rendering(start_game, monkeypatch, faction):
     loaded = []
     resized = []
     labels = []
+    tile_labels = []
     use_image = DrawHelper.use_image
     use_resized_image = DrawHelper.use_resized_image
     draw_text = ImageDraw.ImageDraw.text
@@ -104,6 +105,8 @@ def test_faction_rendering(start_game, monkeypatch, faction):
         return use_resized_image(drawing, filename, size)
 
     def record_text(draw, xy, text, *args, **kwargs):
+        if draw._image.size == (1024, 890):
+            tile_labels.append(text)
         if draw._image.size == (5000, 800):
             bounds = draw.textbbox(xy, text, font=kwargs.get("font"), anchor=kwargs.get("anchor"),
                                    stroke_width=kwargs.get("stroke_width", 0))
@@ -130,6 +133,8 @@ def test_faction_rendering(start_game, monkeypatch, faction):
     player_labels = list(labels)
     home = drawing.board_tile_image("201")
     assert home.size == (1024, 890)
+    assert "201" in tile_labels
+    assert str(player["home_planet"]) not in tile_labels
     art = FactionData.artwork_name(player["name"])
     assert f"images/resources/components/layouts/factionImages/{art}_image.png" in loaded
     assert f"images/resources/components/layouts/faction_titles/name_trade_{art}.png" in loaded
@@ -157,6 +162,20 @@ def test_faction_rendering(start_game, monkeypatch, faction):
         assert_nebula_rotation(game, drawing, monkeypatch)
     if faction == "tur":
         assert_turtugan_layout(game, drawing, player, player_labels)
+    if faction in ("kur", "tur"):
+        texts = {text for text, _bounds in player_labels}
+        assert "+1 CMP" in texts
+        assert "+1 HULL" in texts
+    if faction == "vor":
+        texts = [text for text, bounds in player_labels]
+        assert texts.count("-9") == 3
+        assert "1* UPG" in texts
+    if faction == "heg":
+        game.gamestate["board"]["000"]["owner"] = player["color"]
+        drawing.player_area(player)
+        assert "Pride: +2 VP" in {text for text, bounds in labels}
+    if faction == "kur":
+        assert "3 PWR" in {text for text, _bounds in player_labels}
     if faction == "wul":
         assert not any(path.endswith("/blueprint_interceptor.png") for path in loaded)
         with monkeypatch.context() as patch:
@@ -217,3 +236,17 @@ def test_wraith_soul_counter_draws_the_accumulated_number(start_game, monkeypatc
     DrawHelper(game.gamestate).player_area(player)
 
     assert labels == [str(souls)]
+
+
+@pytest.mark.render
+def test_damage_markers_follow_individual_ships(start_game):
+    game, _ = start_game(factions=["vor", "eri"])
+    game.gamestate["board"]["201"]["player_ships"] = ["blue-cru", "blue-cru"]
+    drawing = DrawHelper(game.gamestate)
+    game.add_damage("blue-cru:0", "201", 1)
+    first = drawing.board_tile_image("201")
+    game.repair_damage("blue-cru:0", "201")
+    game.add_damage("blue-cru:1", "201", 1)
+    second = drawing.board_tile_image("201")
+
+    assert ImageChops.difference(first.convert("RGB"), second.convert("RGB")).getbbox() is not None

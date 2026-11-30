@@ -10,6 +10,7 @@ from helpers import FactionData
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.PlayerHelper import PlayerHelper
+from helpers.ShipHelper import ship_damage_slots
 from helpers.Turtugan import DeepSpace, Harvester
 import os
 from jproperties import Properties
@@ -237,7 +238,10 @@ class GamestateHelper:
 
     def get_gamestate(self):
         with open(f"{config.gamestate_path}/{self.game_id}.json", "r") as f:
-            return json.load(f)
+            gamestate = json.load(f)
+        for player in gamestate.get("players", {}).values():
+            PlayerHelper.sync_blueprint_slots(player)
+        return gamestate
 
     def saveEndRound(self):
         output_dir = f'GameHistory/{self.game_id}'
@@ -439,29 +443,50 @@ class GamestateHelper:
         self.gamestate["players"][self.get_player_from_color(color)]["influence_discs"] = amount
         self.update()
 
-    def add_damage(self, ship, position, damage):
-        tracker = self.gamestate["board"][position].setdefault("damage_tracker", {})
-        damage = tracker.get(ship, 0) + damage
-        tracker[ship] = damage
+    def damage_targets(self, position, ship):
+        tile = self.gamestate["board"][position]
+        slots = ship_damage_slots(tile, ship)
+        if len(slots) == 1:
+            return [ship]
+        return [f"{ship}:{index}" for index, damage in enumerate(slots) if damage is not None]
+
+    def ship_damage(self, position, target):
+        ship, _, slot = target.partition(":")
+        slots = ship_damage_slots(self.gamestate["board"][position], ship)
+        if slot:
+            index = int(slot)
+            return slots[index] if 0 <= index < len(slots) else None
+        return max((damage for damage in slots if damage is not None), default=0)
+
+    def add_damage(self, target, position, damage):
+        ship, _, slot = target.partition(":")
+        tile = self.gamestate["board"][position]
+        slots = ship_damage_slots(tile, ship)
+        index = int(slot) if slot else slots.index(max(value for value in slots if value is not None))
+        slots[index] = max(slots[index] + damage, 0)
+        tracker = tile.setdefault("damage_tracker", {})
+        ship = ship.removesuffix("adv")
+        tracker.pop(ship + "adv", None)
+        tracker[ship] = slots[0] if len(slots) == 1 else slots
         self.update()
-        return damage
+        return slots[index]
 
     def repair_damage(self, ship, position):
-        tracker = self.gamestate["board"][position].setdefault("damage_tracker", {})
-        damage = max(tracker.get(ship, 0) - 1, 0)
-        tracker[ship] = damage
-        self.update()
-        return damage
+        return self.add_damage(ship, position, -1)
 
-    def destroy_ship(self, ship: str, position, destroyer):
+    def destroy_ship(self, target: str, position, destroyer):
+        ship = target.partition(":")[0]
         gained = 0
         owner = ship.split("-")[0]
         tile = self.gamestate["board"][position]
+        if ship not in tile["player_ships"] and ship + "adv" not in tile["player_ships"]:
+            return 0
         if "orb" not in ship:
-            self.remove_units([ship], position)
+            self.remove_units([target], position)
         else:
             self.remove_pop(["orbital_pop"], position,
                             self.get_player_from_color(self.gamestate["board"][position]["owner"]), True)
+            tile.get("damage_tracker", {}).pop(ship, None)
         if owner != "ai" and tile.get("owner") != owner:
             player = self.getPlayerObjectFromColor(owner)
             if FactionData.has(player, "call_to_arms"):
@@ -469,9 +494,6 @@ class GamestateHelper:
                     ship.split("-")[1].replace("adv", ""), 0)
                 player["materials"] += gained
 
-        if "damage_tracker" in self.gamestate["board"][position]:
-            if ship in self.gamestate["board"][position]["damage_tracker"]:
-                del self.gamestate["board"][position]["damage_tracker"][ship]
         if destroyer != "ai" and destroyer not in ship:
             key = "ships_destroyed_by_" + destroyer
             if key not in self.gamestate["board"][position]:
@@ -491,6 +513,8 @@ class GamestateHelper:
             self.gamestate["board"][position].pop("carapaceRollOldLength", None)
             self.gamestate["board"][position].pop("lyraRerollPending", None)
             self.gamestate["board"][position].pop("lyraRerollToken", None)
+            for key in ("nineLivesPending", "nineLivesOldLength", "nineLivesRiftBackfire", "nineLivesToken"):
+                self.gamestate["board"][position].pop(key, None)
             self.gamestate["board"][position].pop("combatEntryOrder", None)
             self.gamestate["board"][position].pop("firstShotPhase", None)
             self.gamestate["board"][position].pop("firstShotSide", None)
@@ -501,7 +525,6 @@ class GamestateHelper:
                 self.gamestate["board"][position].pop("retreatPenalty" + color, None)
             if "player_ships" in self.gamestate["board"][position]:
                 self.fixshipsOrder(position)
-        self.gamestate.pop("battleRepAdjustments", None)
         self.update()
 
     def getReputationTilesToDraw(self, position, color):
@@ -915,10 +938,36 @@ class GamestateHelper:
                     return False
         return True
 
+    def move_unit(self, ship, origin, destination):
+        """Move a ship with its damage, choosing the healthiest copy of its type."""
+        with self.batch_save():
+            target = min(self.damage_targets(origin, ship), key=lambda unit: self.ship_damage(origin, unit))
+            damage = self.ship_damage(origin, target)
+            self.remove_units([target], origin)
+            self.add_units([ship], destination)
+            moved = self.damage_targets(destination, ship)[-1]
+            if damage:
+                self.add_damage(moved, destination, damage)
+        return moved
+
     def remove_units(self, unit_list, position):
         color = unit_list[0].split("-")[0]
         player = self.get_player_from_color(color)
-        for i in unit_list:
+        tile = self.gamestate["board"][position]
+        for target in unit_list:
+            i, _, slot = target.partition(":")
+            if i in tile["player_ships"] or i + "adv" in tile["player_ships"]:
+                tracker = tile.get("damage_tracker", {})
+                ship = i.removesuffix("adv")
+                slots = ship_damage_slots(tile, ship)
+                if len(slots) > 1 or ship in tracker or ship + "adv" in tracker:
+                    index = int(slot) if slot else slots.index(self.ship_damage(position, ship))
+                    slots[index] = None
+                    tracker.pop(ship + "adv", None)
+                    if any(damage is not None for damage in slots):
+                        tile.setdefault("damage_tracker", {})[ship] = slots
+                    else:
+                        tracker.pop(ship, None)
             if i in self.gamestate["board"][position]["player_ships"]:
                 if "int" in i:
                     self.gamestate["players"][player]["ship_stock"][0] += 1
@@ -1345,50 +1394,52 @@ class GamestateHelper:
         return (PlayerHelper.has_reputation_slot_for_relation(player)
                 and self.ambassadorsGiven(player) < 3)
 
+    def _relation_slot(self, pID):
+        """Clear a slot for an ambassador. Reputation tiles in mixed slots first move to free
+        reputation-only slots (the rules allow rearranging); only a full track returns its
+        lowest tile to the bag. The slot is left as "amb" or "mixed"."""
+        player = self.gamestate["players"][pID]
+        track = player["reputation_track"]
+        bonuses = player.get("reputationBonuses", {})
+        for x, tile in enumerate(track):
+            spare = track.index("rep") if "rep" in track else None
+            if spare is None:
+                break
+            if isinstance(tile, int) and not PlayerHelper.is_reputation_only_slot(player, x):
+                track[spare], track[x] = tile, "mixed"
+                # Kurita: a battle marker travels with its tile
+                if str(x) in bonuses:
+                    bonuses[str(spare)] = bonuses.pop(str(x))
+        free = next((x for x, tile in enumerate(track) if tile in ("amb", "mixed")), None)
+        if free is not None:
+            return free
+        # Full track: return the lowest tile anywhere, refilling its slot from a mixed slot if needed
+        def worth(x):
+            return track[x] + bonuses.get(str(x), 0)
+        tiles = [x for x, tile in enumerate(track) if isinstance(tile, int)]
+        lowest = min(tiles, key=worth)
+        loc = min((x for x in tiles if not PlayerHelper.is_reputation_only_slot(player, x)), key=worth)
+        self.gamestate["reputation_tiles"].append(track[lowest])
+        bonuses.pop(str(lowest), None)
+        if lowest != loc:
+            track[lowest] = track[loc]
+            if str(loc) in bonuses:
+                bonuses[str(lowest)] = bonuses.pop(str(loc))
+        track[loc] = "mixed"
+        return loc
+
     def formRelationsBetween(self, player1, player2):
         if not all(self.canFormMoreRelations(player) for player in (player1, player2)):
             return False
         pID = self.get_player_from_color(player1['color'])
         pID2 = self.get_player_from_color(player2['color'])
-        found = False
-        for x, tile in enumerate(player1["reputation_track"]):
-            if isinstance(tile, str) and (tile == "amb" or tile == "mixed"):
-                track = f"{tile}-{FactionData.artwork_name(player2['name'])}-{player2['color']}"
-                self.gamestate["players"][pID]["reputation_track"][x] = track
-                found = True
-                break
-        if not found:
-            lowest = 10
-            loc = None
-            for x, tile in enumerate(player1["reputation_track"]):
-                if PlayerHelper.is_reputation_only_slot(player1, x):
-                    continue
-                if isinstance(tile, int) and tile < lowest:
-                    loc = x
-                    lowest = tile
-            track = f"mixed-{FactionData.artwork_name(player2['name'])}-{player2['color']}"
-            self.gamestate["players"][pID]["reputation_track"][loc] = track
-            self.gamestate["reputation_tiles"].append(lowest)
+        loc = self._relation_slot(pID)
+        track = self.gamestate["players"][pID]["reputation_track"]
+        track[loc] += f"-{FactionData.artwork_name(player2['name'])}-{player2['color']}"
 
-        found = False
-        for x, tile in enumerate(player2["reputation_track"]):
-            if isinstance(tile, str) and (tile == "amb" or tile == "mixed"):
-                track = f"{tile}-{FactionData.artwork_name(player1['name'])}-{player1['color']}"
-                self.gamestate["players"][pID2]["reputation_track"][x] = track
-                found = True
-                break
-        if not found:
-            lowest = 10
-            loc = None
-            for x, tile in enumerate(player2["reputation_track"]):
-                if PlayerHelper.is_reputation_only_slot(player2, x):
-                    continue
-                if isinstance(tile, int) and tile < lowest:
-                    loc = x
-                    lowest = tile
-            track = f"mixed-{FactionData.artwork_name(player1['name'])}-{player1['color']}"
-            self.gamestate["players"][pID2]["reputation_track"][loc] = track
-            self.gamestate["reputation_tiles"].append(lowest)
+        loc = self._relation_slot(pID2)
+        track = self.gamestate["players"][pID2]["reputation_track"]
+        track[loc] += f"-{FactionData.artwork_name(player1['name'])}-{player1['color']}"
 
         self.update()
         return True
@@ -1397,23 +1448,8 @@ class GamestateHelper:
         if not PlayerHelper.has_reputation_slot_for_relation(player):
             return False
         pID = self.get_player_from_color(player['color'])
-        found = False
-        for x, tile in enumerate(player["reputation_track"]):
-            if isinstance(tile, str) and (tile == "amb" or tile == "mixed"):
-                self.gamestate["players"][pID]["reputation_track"][x] = tile + "-minor-" + minor_species_name
-                found = True
-                break
-        if not found:
-            lowest = 10
-            loc = None
-            for x, tile in enumerate(player["reputation_track"]):
-                if PlayerHelper.is_reputation_only_slot(player, x):
-                    continue
-                if isinstance(tile, int) and tile < lowest:
-                    loc = x
-                    lowest = tile
-            self.gamestate["players"][pID]["reputation_track"][loc] = f"mixed-minor-{minor_species_name}"
-            self.gamestate["reputation_tiles"].append(lowest)
+        loc = self._relation_slot(pID)
+        self.gamestate["players"][pID]["reputation_track"][loc] += f"-minor-{minor_species_name}"
         if "Discount" in minor_species_name and "Tech" not in minor_species_name:
             discountedUnit = minor_species_name.replace(" Discount", "").replace("Dreadnought", "dread").lower()
             discount = 1
@@ -1434,6 +1470,8 @@ class GamestateHelper:
                 lowest = tile
                 self.gamestate["players"][pID]["reputation_track"][loc] = (
                     "rep" if PlayerHelper.is_reputation_only_slot(player, loc) else "mixed")
+                # Kurita: the battle marker leaves with its tile
+                self.gamestate["players"][pID].get("reputationBonuses", {}).pop(str(loc), None)
                 self.gamestate["reputation_tiles"].append(lowest)
                 self.update()
                 return
@@ -1695,8 +1733,10 @@ class GamestateHelper:
                 listHS = [302,304,306,308,310,312,314,316,318]
         for number in listHS:
             nextPlayer = self.getPlayerFromHSLocation(str(number))
-            if nextPlayer is not None and not self.gamestate["players"].get(nextPlayer, {}).get("passed", False):
-                return False
+            if nextPlayer is not None:
+                player = self.gamestate["players"][nextPlayer]
+                if not player.get("eliminated", False) and not player.get("passed", False):
+                    return False
         return True
 
     def get_next_player(self, player):

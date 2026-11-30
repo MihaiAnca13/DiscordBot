@@ -32,6 +32,22 @@ def turn_menu(run, store, game, seat, color):
         game, game.getPlayerObjectFromColor(color), color)))
 
 
+def test_first_round_before_the_first_upkeep_is_round_one(start_game, app):
+    start_game()
+    assert app.snapshot("aeb1", "1")["game"]["round"] == 1
+
+
+def test_players_show_who_is_ready_for_upkeep(start_game, app):
+    game, _channel = start_game()
+    game.gamestate["peopleToCheckWith"] = ["red"]
+    game.gamestate["readyForUpkeep"] = ["blue"]
+    game.update()
+
+    rows = {row["color"]: row for row in app.snapshot("aeb1", "1")["game"]["players"]}
+    assert rows["blue"]["upkeep_state"] == "ready"
+    assert rows["red"]["upkeep_state"] == "waiting"
+
+
 def test_pending_choices_do_not_fall_off_the_history_page(start_game, store, app, run):
     game, _channel = start_game()
     menu = turn_menu(run, store, game, "1", "blue")
@@ -43,6 +59,56 @@ def test_pending_choices_do_not_fall_off_the_history_page(start_game, store, app
     assert any(message["id"] == menu.id for message in view["pending"])
     assert menu.id not in [message["id"] for message in view["history"]]
     assert view["history_more"] is True
+
+
+def test_latest_action_shows_one_public_result_with_its_image(start_game, store, app):
+    start_game()
+    room = "aeb1-actions"
+    image = {"name": "211.webp", "url": "/media/211.webp"}
+    store.record("aeb1", room, content="Red acquired the tech Improved Hull.")
+    moved = store.record("aeb1", room, content="Red Moved a cruiser from 209 to 211.",
+                         attachments=[image])
+    used_prompt = store.record("aeb1", room, content="Red, select the tile you would like to move from",
+                               buttons=[{"custom_id": "FCIDred_moveFrom_209"}])
+    store.remove(used_prompt)
+    store.record("aeb1", room, content="Red Moved a cruiser from 211 to 212.", ephemeral_to="1")
+    for index in range(80):
+        store.record("aeb1", room, content=f"Newer game prompt {index}")
+
+    view = app.snapshot("aeb1", "1")
+
+    assert view["latest_action"]["id"] == moved
+    assert view["latest_action"]["attachments"] == [image]
+    assert all(message["id"] != moved for message in view["history"])
+
+
+@pytest.mark.parametrize("boundary", [
+    "Blue is using their turn to move",
+    "## Blue started their turn",
+    "Blue used a pulsar (tile 208) to perform the move action.",
+    "Blue has chosen to back up to last start of turn.",
+])
+def test_latest_move_groups_ship_moves_after_action_boundary(start_game, store, app, boundary):
+    start_game()
+    room = "aeb1-actions"
+    store.record("aeb1", room, content="Blue Moved a cruiser from 209 to 211.")
+    store.record("aeb1", room, content=boundary)
+    first_image = {"name": "205.webp", "url": "/media/205.webp"}
+    second_image = {"name": "000.webp", "url": "/media/000.webp"}
+    first = store.record("aeb1", room, content="Blue Moved a dreadnought from 103 to 205.",
+                         attachments=[first_image])
+    store.record("aeb1", room, content="Blue, select the ship you would like to move from 208.",
+                 buttons=[{"custom_id": "FCIDblue_moveShip_208"}])
+    store.record("aeb1", room, content="Blue Moved a cruiser from 104 to 106.", ephemeral_to="1")
+    second = store.record("aeb1", room, content="Blue Moved a interceptor from 208 to 000.",
+                          attachments=[second_image])
+    store.record("aeb1", room, content="## Red started their turn")
+
+    latest = app.snapshot("aeb1", "2")["latest_action"]
+
+    assert latest["id"] == second
+    assert [move["id"] for move in latest["moves"]] == [first, second]
+    assert [move["attachments"] for move in latest["moves"]] == [[first_image], [second_image]]
 
 
 def test_another_seats_public_prompt_is_not_one_of_your_choices(start_game, store, app, run):
@@ -205,7 +271,8 @@ def test_combat_overview_stops_offering_a_rolled_colour(store, app, run, tmp_pat
     app.mirror = DiscordMirror(None, 1, store, tmp_path)
 
     async def retire():
-        app._retire_combat_rolls("aeb1", "aeb1-Round 1, Tile 102, Combat", "blue", blue)
+        app._retire_combat_rolls("aeb1", "aeb1-Round 1, Tile 102, Combat", "blue", blue,
+                                 "FCIDblue_rollDice_102_blue_3_defender")
 
     run(retire())
 
@@ -423,3 +490,23 @@ def test_ended_game_is_hidden_from_list(start_game, app, run):
     game.gamestate["gameEnded"] = True
     game.update()
     assert all(row["id"] != game.game_id for row in json.loads(run(app.api_games(None)).text)["games"])
+
+
+def test_a_carapace_press_leaves_the_pending_roll_alone(store, app, run):
+    blue = store.record("aeb1", "aeb1-Round 1, Tile 102, Combat", content="Combat",
+                        buttons=[
+                            {"label": "(Defender) Roll Initative 3 Ships",
+                             "custom_id": "FCIDblue_rollDice_102_blue_3_defender",
+                             "style": 3, "disabled": False, "url": None},
+                            {"label": "Carapace Shields", "custom_id": "FCIDblue_carapaceToggle_102_interceptor",
+                             "style": 1, "disabled": False, "url": None},
+                        ])
+
+    async def retire():
+        app._retire_combat_rolls("aeb1", "aeb1-Round 1, Tile 102, Combat", "blue", blue,
+                                 "FCIDblue_carapaceToggle_102_interceptor")
+
+    run(retire())
+
+    assert [button["custom_id"] for button in store.get(blue)["buttons"]] == [
+        "FCIDblue_rollDice_102_blue_3_defender", "FCIDblue_carapaceToggle_102_interceptor"]

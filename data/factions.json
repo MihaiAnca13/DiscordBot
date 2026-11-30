@@ -2128,6 +2128,11 @@
                 "abilities": [
                         "no_traitor_vp_penalty"
                 ],
+                "reputation_only_slots": [
+                        2,
+                        3,
+                        4
+                ],
                 "starting_ships": [
                         "int",
                         "int"
@@ -2209,9 +2214,9 @@
                 "reputation_track": [
                         "mixed",
                         "mixed",
-                        "mixed",
-                        "mixed",
-                        "mixed"
+                        "rep",
+                        "rep",
+                        "rep"
                 ],
                 "cost_orbital": 4,
                 "cost_monolith": 10,
@@ -2901,6 +2906,7 @@
                         "first_shot",
                         "honour_victorious"
                 ],
+                "offboard_computer_label": "Elite Warriors",
                 "reputation_only_slots": [
                         2,
                         3
@@ -3124,10 +3130,13 @@
                         0
                 ],
                 "reputation_track": [
-                        "amb",
+                        "rep",
                         "mixed",
                         "mixed",
                         "mixed"
+                ],
+                "reputation_only_slots": [
+                        0
                 ],
                 "cost_orbital": 4,
                 "cost_monolith": 10,
@@ -3164,6 +3173,7 @@
                 ],
                 "cruiser_parts": [
                         "ioc",
+                        "empty",
                         "nus",
                         "hul",
                         "nud"
@@ -3200,6 +3210,10 @@
                         "cruiser": [
                                 [
                                         1,
+                                        0
+                                ],
+                                [
+                                        2,
                                         0
                                 ],
                                 [
@@ -3711,8 +3725,8 @@
                 "move_action_counters": 0,
                 "influence_action_counters": 0,
                 "money_pop_cubes": 12,
-                "material_pop_cubes": 10,
-                "science_pop_cubes": 12,
+                "material_pop_cubes": 11,
+                "science_pop_cubes": 11,
                 "population_track": [
                         28,
                         24,

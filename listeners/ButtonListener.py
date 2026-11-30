@@ -10,6 +10,7 @@ from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
 from Buttons.DiscoveryTile import DiscoveryTileButtons
 from Buttons.Draft import DraftButtons
 from Buttons.Explore import ExploreButtons
+from Buttons.FactionSheet import FactionSheet
 from Buttons.Harvester import HarvesterButtons
 from Buttons.Influence import InfluenceButtons
 from Buttons.Move import MoveButtons
@@ -47,7 +48,17 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "wolfPack", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
-                  "finishSetupResources")
+                  "finishSetupResources", "placeHarvester", "harvesterResource")
+
+
+async def acknowledge(interaction):
+    """Defer the press, tolerating the duplicate Discord answers when a retry landed first."""
+    try:
+        await interaction.response.defer(thinking=False)
+    except discord.HTTPException as error:
+        # 40060 means Discord already has this defer: the first attempt did reach it.
+        if error.code != 40060:
+            raise
 
 
 class ButtonListener(commands.Cog):
@@ -58,6 +69,7 @@ class ButtonListener(commands.Cog):
     async def on_interaction(self, interaction: discord.Interaction):
         if interaction.type == discord.InteractionType.component:
             if interaction.data.get("custom_id", "").startswith("community_sheet:"):
+                await FactionSheet.answer(interaction)
                 return
             # One feed for both surfaces: a Discord press records the prompts it posts.
             interaction = runtime.record(interaction)
@@ -73,7 +85,7 @@ class ButtonListener(commands.Cog):
                                               f" {interaction.message.jump_url} by {interaction.user.display_name}"))
 
             try:
-                await interaction.response.defer(thinking=False)
+                await acknowledge(interaction)
                 if customID == "showGame":
                     await interaction.followup.send("Show game request received,"
                                                     " please wait 5-10 seconds for the map to generate",
@@ -130,6 +142,14 @@ class ButtonListener(commands.Cog):
 
     async def resolveButton(self, interaction: discord.Interaction):
         customID = interaction.data["custom_id"]
+        if customID.endswith("_targetSelect"):
+            view = discord.ui.View.from_message(interaction.message)
+            selection = next((item for item in view.children if item.custom_id == customID), None)
+            selected = interaction.data["values"][0]
+            if selection is None or not any(option.value == selected for option in selection.options):
+                await interaction.followup.send("That target is no longer available.", ephemeral=True)
+                return
+            customID = selected
         start_time = time.perf_counter()
         game = GamestateHelper(interaction.channel)
         userID = interaction.user.id
@@ -170,7 +190,7 @@ class ButtonListener(commands.Cog):
             if not any(substring in customID for substring in ["showGame", "AtRatio", "gain5",
                                                                "showReputation", "rollDice", "magColShip",
                                                                "rerollDie", "readyForUpkeep", "draftFaction",
-                                                               "buildShip", "wolfPack"]):
+                                                               "autoRollCombat", "buildShip", "wolfPack"]):
                 await interaction.followup.send(f"{interaction.user.mention}, this button ({customID}) was pressed"
                                                 " most recently, and we are attempting to prevent an accidental"
                                                 " double press. Try hitting show reputation first and then hitting this"
@@ -231,6 +251,10 @@ class ButtonListener(commands.Cog):
             await Combat.refreshImage(game, customID, interaction)
             return
         if player is None:
+            return
+        if interaction.message.id in game.gamestate.get("obsoleteDiscoveryPrompts", []):
+            await interaction.followup.send("This discovery choice was already answered or re-sent."
+                                            " Use the latest prompt.", ephemeral=True)
             return
         if not await PreGameButtons.canResolve(game, interaction, player, customID):
             return
@@ -301,7 +325,7 @@ class ButtonListener(commands.Cog):
         elif customID.startswith("discardTile"):
             await ExploreButtons.discardTile(game, interaction, player, customID)
         elif customID.startswith("keepDiscForPoints"):
-            await DiscoveryTileButtons.keepDiscForPoints(game, player_helper, interaction)
+            await DiscoveryTileButtons.keepDiscForPoints(game, player_helper, interaction, customID)
             task_result = True
         elif customID.startswith("exploreDiscoveryTile"):
             await DiscoveryTileButtons.exploreDiscoveryTile(game, customID.split("_")[1], interaction, player)
@@ -320,8 +344,11 @@ class ButtonListener(commands.Cog):
         elif customID.startswith("getTech"):
             task_result = await ResearchButtons.getTech(game, player, player_helper, interaction, customID)
         elif customID.startswith("ancientInstinctUpgrade"):
-            tech = customID.split("_")[1]
-            if player.get("researchUpgrade") != tech:
+            parts = customID.split("_")
+            tech = parts[1]
+            legacy = (len(parts) == 2 and "researchUpgrade" not in player
+                      and FactionData.has(player, "upgrade_after_research") and tech in player_helper.getTechs())
+            if not legacy and player.get("researchUpgrade") != tech:
                 await interaction.followup.send("That free upgrade offer has expired.", ephemeral=True)
                 return
             await interaction.message.delete()
@@ -341,6 +368,8 @@ class ButtonListener(commands.Cog):
             await ResearchButtons.gain5resource(game, player, player_helper, interaction, customID)
         elif customID.startswith("gain3resource"):
             await ResearchButtons.gain3resource(game, player, player_helper, interaction, customID)
+            if len(customID.split("_")) > 2:
+                DiscoveryTileButtons.clearPendingResolution(game, customID.split("_")[2])
             task_result = True
         elif customID.startswith("startBuild"):
             if "2" not in customID:
@@ -360,6 +389,8 @@ class ButtonListener(commands.Cog):
             await BuildButtons.finishSpendForBuild(game, player, interaction, customID, player_helper)
         elif customID.startswith("phaseTechUpgrade"):
             await BuildButtons.phaseTechUpgrade(game, player, interaction, customID, player_helper)
+        elif customID.startswith("phaseTechResume"):
+            await BuildButtons.startBuild(game, player, interaction, "startBuild2_phaseResume", player_helper)
         elif customID.startswith("startUpgrade"):
             game.updateSaveFile()
             await UpgradeButtons.startUpgrade(game, player, interaction, True, "dummy","dum")
@@ -370,6 +401,13 @@ class ButtonListener(commands.Cog):
                                                 ephemeral=True)
                 return
             return_to = customID.split("_")[1] if "_" in customID else "finish"
+            if return_to == "move":
+                if player["influence_discs"] < 1:
+                    await interaction.followup.send("You need an Influence Disc to take a Move action.",
+                                                    ephemeral=True)
+                    return
+                player_helper.spend_influence_on_action("move")
+                player["moveActionCharged"] = True
             player["infinitePossibilitiesUsed"] = True
             player["infiniteUpgradeReturn"] = return_to
             player["infiniteUpgradeAvailable"] = True
@@ -430,6 +468,8 @@ class ButtonListener(commands.Cog):
             await Combat.phaseModuleDone(game, customID, interaction, True)
         elif customID.startswith("startPopDrop"):
             await PopulationButtons.startPopDrop(game, player, interaction)
+        elif customID.startswith("declinePopDrop"):
+            await PopulationButtons.declinePopDrop(game, player, interaction)
         elif customID.startswith("fillPopulation"):
             await PopulationButtons.fillPopulation(game, player, interaction, customID)
         elif customID.startswith("ancientsCube"):
@@ -500,9 +540,9 @@ class ButtonListener(commands.Cog):
         elif customID.startswith("harvesterSector"):
             await HarvesterButtons.showSquares(game, player, interaction, customID)
         elif customID.startswith("placeHarvester"):
-            await HarvesterButtons.place(game, player, interaction, customID)
+            task_result = await HarvesterButtons.place(game, player, interaction, customID)
         elif customID.startswith("harvesterResource"):
-            await HarvesterButtons.placeResource(game, player, interaction, customID)
+            task_result = await HarvesterButtons.placeResource(game, player, interaction, customID)
         elif customID.startswith("carapaceToggle"):
             await Carapace.toggle(game, player, interaction, customID)
         elif customID.startswith("carapaceDone"):
@@ -527,6 +567,8 @@ class ButtonListener(commands.Cog):
             await game.endGame(interaction)
         elif customID.startswith("declareWinner"):
             await game.declareWinner(interaction)
+        elif customID.startswith("autoRollCombat"):
+            await Combat.autoRollCombat(game, customID, interaction, player)
         elif customID.startswith("rollDice"):
             await Combat.rollDice(game, customID, interaction)
         elif customID.startswith("wolfPack"):
@@ -580,6 +622,8 @@ class ButtonListener(commands.Cog):
             await BlackHoleButtons.blackHoleReturnStart(game, player, customID, player_helper, interaction)
         elif customID.startswith("blackHoleFinish"):
             await BlackHoleButtons.blackHoleFinish(game, player, customID, player_helper, interaction)
+        if customID.startswith(("keepDiscForPoints", "usedDiscForAbility", "getFreeTech", "gain3resource")):
+            await DiscoveryTileButtons.offerWaitingHomeTile(game, player, interaction)
         # a pre-game action may have been the last one the game was waiting for
         await PreGameButtons.completeTask(game, interaction, player, customID, task_result)
         end_time = time.perf_counter()
