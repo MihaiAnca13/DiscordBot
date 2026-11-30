@@ -115,7 +115,7 @@ Open `http://127.0.0.1:8099/?seat=<discord id>` or pick a seat in the header.
 
 ## Verified in the Docker sandbox
 
-- 1024 non-rendering tests and 45 rendering tests pass; the web-ui view/store tests
+- 1035 non-rendering tests and 45 rendering tests pass; the web-ui view/store tests
   cover pending-vs-history, seat filtering, private prompts, combat roll cleanup and
   the first-round fallback.
 - `dev.webui.browser_checks`: 36 real-Chromium checks (layout, zoom/pan, faction,
