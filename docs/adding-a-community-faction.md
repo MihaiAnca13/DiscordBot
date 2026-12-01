@@ -229,7 +229,8 @@ setup places.
 - **A non-standard tech track pastes the board's own tray.** `draw_tech_track` crops the tray from
   the 4400px `<art>_board.png` at fixed coordinates and skips the starting technologies the board
   already prints. A board that is not the standard template needs its crop measured. Check that
-  the picture and the research menu's discounts agree.
+  the picture and the research menu's discounts agree. One line for every tray (`mind`) draws in
+  the order the tiles were bought, from the player's `tech_line`, not in tray order.
 - **Parts arrays follow the standard slot order.** `DrawHelper.player_area` places entry *n* of
   `<ship>_parts` on the standard template's slot *n*: top row left to right, bottom row left to
   right, then the extra corner slot. Count the printed slots including empty ones and write
