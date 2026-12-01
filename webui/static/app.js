@@ -453,8 +453,9 @@ function bindBoardPan() {
   const table = document.querySelector('.table');
   const fullButton = document.getElementById('zoom-full');
   const railButton = document.getElementById('rail-toggle');
-  const inFull = () => document.fullscreenElement === table
-    || table.classList.contains('table-fullscreen');
+  // The map keeps the whole screen by default; showing the panels is remembered.
+  const railWanted = () => localStorage.getItem('eclipse-fullscreen-rail') === '1';
+  const inFull = () => table.classList.contains('table-fullscreen');
   const markFull = (on) => {
     fullButton.textContent = on ? '⤡' : '⛶';
     fullButton.title = on ? 'Exit full screen' : 'Full screen';
@@ -472,36 +473,44 @@ function bindBoardPan() {
     syncPinnedMap();
     requestAnimationFrame(() => { if (state.boardLoaded) fitBoard(); });
   };
-  const fakeFull = () => {
+  const openFull = () => {
     table.classList.add('table-fullscreen');
+    table.classList.toggle('rail-hidden', !railWanted());
     afterLayout();
   };
-  const leaveFakeFull = () => {
+  const closeFull = () => {
     table.classList.remove('table-fullscreen');
     table.classList.remove('rail-hidden');
     afterLayout();
   };
   fullButton.addEventListener('click', async () => {
     if (document.fullscreenElement) return document.exitFullscreen();
-    if (table.classList.contains('table-fullscreen')) return leaveFakeFull();
-    if (!table.requestFullscreen) return fakeFull();
+    if (inFull()) return closeFull();
+    if (!table.requestFullscreen) return openFull();
     try {
       await table.requestFullscreen();
     } catch {
-      fakeFull();
+      openFull();
     }
   });
   railButton.addEventListener('click', () => {
     table.classList.toggle('rail-hidden');
+    localStorage.setItem('eclipse-fullscreen-rail',
+      table.classList.contains('rail-hidden') ? '0' : '1');
     markRail();
     requestAnimationFrame(() => { if (state.boardLoaded) fitBoard(); });
   });
   document.addEventListener('fullscreenchange', () => {
-    if (!inFull()) table.classList.remove('rail-hidden');
-    afterLayout();
+    if (document.fullscreenElement === table) {
+      openFull();
+    } else {
+      table.classList.remove('table-fullscreen');
+      table.classList.remove('rail-hidden');
+      afterLayout();
+    }
   });
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && table.classList.contains('table-fullscreen')) leaveFakeFull();
+    if (event.key === 'Escape' && inFull()) closeFull();
   });
 }
 
@@ -978,13 +987,6 @@ function renderBoard(view) {
 }
 
 // -------------------------------------------------------------------- market
-const wideRail = window.matchMedia('(min-width: 1900px)');
-
-function marketHome() {
-  // Under the map in rail mode; full width between the rail layout and one column.
-  return wideRail.matches ? document.querySelector('.left') : document.querySelector('.table');
-}
-
 function applyMarketSize() {
   document.querySelectorAll('[data-market-size]').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.marketSize === state.marketSize));
@@ -1023,18 +1025,83 @@ function trackLabel(track) {
   return { military: 'Military', grid: 'Grid', nano: 'Nano', any: 'Rare' }[track] || track;
 }
 
+// ------------------------------------------------------------ panel images
+// A panel's picture only changes when its bytes do. The server reports a hash per
+// state, the element is reused, and the new image only replaces the old one once it
+// has decoded: a turn never blanks or reloads a board that looks the same.
+const panelImages = new Map();
+const PANEL_MARGIN = 2000;  // panels this close to the viewport load; the rest wait
+let panelObserver = null;
+
+function panelNear(image) {
+  const rect = image.getBoundingClientRect();
+  return image.isConnected && rect.width > 0 && rect.height > 0
+    && rect.bottom > -PANEL_MARGIN && rect.top < window.innerHeight + PANEL_MARGIN
+    && rect.right > 0 && rect.left < window.innerWidth;
+}
+
+function observePanel(image) {
+  if (!panelObserver) {
+    panelObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) if (entry.isIntersecting) updatePanel(entry.target);
+    }, { rootMargin: `${PANEL_MARGIN}px 0px` });
+  }
+  panelObserver.observe(image);
+}
+
+async function updatePanel(image) {
+  const view = state.view;
+  if (!view || !image.dataset.panel || !panelNear(image)) return;
+  const version = `${view.game.id}:${view.version}`;
+  if (image.dataset.version === version) return;
+  const request = (image.panelRequest || 0) + 1;
+  image.panelRequest = request;
+  const base = `/api/games/${encodeURIComponent(view.game.id)}/${image.dataset.panel}.webp`
+    + `?seat=${encodeURIComponent(image.dataset.seat || '')}`;
+  try {
+    const response = await fetch(`${base}&meta=1`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const { hash } = await response.json();
+    if (request !== image.panelRequest) return;
+    if (image.dataset.hash !== hash) {
+      if (image.dataset.hash) {
+        const next = new Image();
+        next.src = `${base}&h=${encodeURIComponent(hash)}`;
+        await next.decode();
+      }
+      if (request !== image.panelRequest) return;
+      image.dataset.hash = hash;
+      image.src = `${base}&h=${encodeURIComponent(hash)}`;
+    }
+    image.dataset.version = version;
+  } catch (error) {
+    // A panel that is not drawn yet or a dropped connection: the next view change retries.
+  }
+}
+
+function syncPanelImage(view, image, panel, seat) {
+  image.dataset.panel = panel;
+  image.dataset.seat = seat || '';
+  observePanel(image);
+  updatePanel(image);
+}
+
 function panelImage(view, panel, seat, label) {
-  const image = document.createElement('img');
-  image.className = 'rendered-panel';
+  const key = `${view.game.id}/${panel}/${seat || ''}`;
+  let image = panelImages.get(key);
+  if (!image) {
+    image = document.createElement('img');
+    image.className = 'rendered-panel';
+    image.loading = 'lazy';
+    image.title = 'Click to enlarge';
+    image.addEventListener('click', () => {
+      if (panel === 'market' && image.closest('.researching')) return;
+      openZoom(image.src, image.alt, panel === 'player');
+    });
+    panelImages.set(key, image);
+  }
   image.alt = label;
-  image.loading = 'lazy';
-  image.src = `/api/games/${encodeURIComponent(view.game.id)}/${panel}.webp`
-    + `?v=${encodeURIComponent(view.version)}&seat=${encodeURIComponent(seat || '')}`;
-  image.title = 'Click to enlarge';
-  image.addEventListener('click', () => {
-    if (panel === 'market' && image.closest('.researching')) return;
-    openZoom(image.src, label, panel === 'player');
-  });
+  syncPanelImage(view, image, panel, seat);
   return image;
 }
 
@@ -1078,7 +1145,7 @@ function renderMarket(view) {
       state.marketBeforeResearch =
         document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
       if (state.marketSize === 'large') {
-        marketHome().appendChild(card);
+        document.querySelector('.table').appendChild(card);
       }
     }
     document.getElementById('market-toggle').setAttribute('aria-expanded', 'true');
@@ -1098,7 +1165,7 @@ function renderMarket(view) {
     const expanded = document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
     const wide = state.marketSize === 'large' && expanded && !(view.battles || []).length;
     card.classList.toggle('expanded-market', wide);
-    if (wide) marketHome().appendChild(card);
+    if (wide) document.querySelector('.table').appendChild(card);
     else if (card.parentElement !== document.querySelector('.right')) document.querySelector('.right').appendChild(card);
   }
   const stage = document.createElement('div');
@@ -1109,6 +1176,9 @@ function renderMarket(view) {
     image.loading = 'eager';
     image.style.cursor = 'default';
     image.title = 'Choose a highlighted technology';
+  } else {
+    image.style.cursor = '';
+    image.title = 'Click to enlarge';
   }
   stage.appendChild(image);
   el.market.replaceChildren(stage);
@@ -2024,9 +2094,7 @@ function render(view, force = false) {
   el.turn.classList.toggle('pass', !activeNames.length);
   const order = document.getElementById('turn-order');
   order.classList.toggle('hidden', view.game.setup || !active.length);
-  if (!view.game.setup && active.length) {
-    order.src = `/api/games/${encodeURIComponent(view.game.id)}/turn-order.webp?v=${encodeURIComponent(view.version)}`;
-  }
+  if (!view.game.setup && active.length) syncPanelImage(view, order, 'turn-order', '');
   document.getElementById('s3-remaining').textContent = `S3: ${view.game.s3_remaining} remaining`;
   el.boardNote.classList.toggle('hidden', false);
   renderSeats(view);
@@ -2278,10 +2346,6 @@ async function main() {
   applyPanelScale();
   new ResizeObserver(syncPinnedMap).observe(document.querySelector('.left'));
   new ResizeObserver(syncPinnedMap).observe(document.querySelector('.topbar'));
-  wideRail.addEventListener('change', () => {
-    if (state.view) renderMarket(state.view);
-    syncPinnedMap();
-  });
   try {
     state.catalog = await api.catalog();
   } catch (error) {

@@ -78,6 +78,10 @@ def main():
         full_height = one.locator("#board-viewport").bounding_box()["height"]
         check("full screen grows the map", full_height > normal_height + 50,
               f"{normal_height:.0f}→{full_height:.0f}px")
+        check("full screen opens map-first",
+              one.locator(".side").bounding_box() is None)
+        one.locator("#rail-toggle").click()
+        one.wait_for_timeout(300)
         check("full screen shows the player rail",
               one.locator(".side .players-card").count() == 1
               and one.locator(".side .players-card").bounding_box() is not None)
@@ -226,7 +230,7 @@ def main():
             return {
                 header: getComputedStyle(document.querySelector('.topbar')).position,
                 market: [stage.width, card.width],
-                overflow: document.documentElement.scrollWidth - innerWidth,
+                overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             };
         }""")
         check("tablet header scrolls away", tablet_layout["header"] == "static",
@@ -250,7 +254,7 @@ def main():
         phone.screenshot(path=str(ARTIFACTS / "check-phone.png"), full_page=True)
         layout = phone.evaluate("""() => ({
             topbar: document.querySelector('.topbar').getBoundingClientRect().height,
-            overflow: document.documentElement.scrollWidth - innerWidth,
+            overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             choice: document.querySelector('.choice')?.getBoundingClientRect().height || 0,
             hint: document.querySelector('#board-hint').textContent,
             marketScroll: document.querySelector('#tech-market').scrollWidth,

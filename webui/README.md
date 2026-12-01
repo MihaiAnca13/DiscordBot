@@ -62,6 +62,7 @@ Open `http://127.0.0.1:8099/?seat=<discord id>` or pick a seat in the header.
 | `POST /api/games/{id}/press` | `{seat, custom_id, message_id}` — the Discord press |
 | `POST /api/games/{id}/mirror` | web-only (`false`) vs cross-play (`true`); default true |
 | `GET /api/games/{id}/board.webp` | rendered map, cached by save-file version |
+| `GET /api/games/{id}/{panel}.webp?seat=` | rendered market, turn order, reference or player board; `&meta=1` answers `{"hash"}`, `&h=` serves only that exact picture |
 | `GET /api/games/{id}/tile.webp?sector=&rot=` | one explored sector at an offered rotation, for the on-board preview |
 | `GET /api/catalog` | tech, part and discovery facts/artwork for visual choices |
 | `GET /api/media/{message_id}/{name}` | images the engine sent privately |
@@ -86,10 +87,10 @@ Open `http://127.0.0.1:8099/?seat=<discord id>` or pick a seat in the header.
   rail's − 100% + control sets how much of the first screen they keep. During an
   Upgrade action the dock shows the chosen ship's blueprint and its slots are the
   click targets.
-- **Full screen.** The galaxy fills the left side and the player panels become a
-  scrollable rail on the right, stacked below the map on portrait/phone screens. A
-  Players button hides the rail for a map-only view. The top bar is out of the way
-  and dialogs still open over the full-screen surface.
+- **Full screen.** The galaxy fills the screen on its own. The Players button opens
+  the player panels as a side rail (wide landscape) or a drawer (portrait/phone);
+  that choice is remembered, and the − 100% + control sizes the rail. The top bar is
+  out of the way and dialogs still open over the full-screen surface.
 - **Tech market and faction reference.** Market cards use the engine's artwork and
   the seat's discounted cost. Research expands the market and returns it to its
   previous state when the choices finish. The faction dialog shows the engine's
