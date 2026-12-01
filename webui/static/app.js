@@ -1009,15 +1009,16 @@ function changePanelScale(delta) {
   if (state.fitted) requestAnimationFrame(fitBoard);
 }
 
-// Pin the galaxy beside the player rail only while the whole left column fits.
+// Pin the galaxy beside the player rail only while the map card fits the screen.
 function syncPinnedMap() {
   const left = document.querySelector('.left');
+  const card = left.querySelector('.board-card');
   const topbar = document.querySelector('.topbar');
   const hud = (topbar ? topbar.offsetHeight : 57) + 8;
   document.documentElement.style.setProperty('--hud', `${hud}px`);
   const full = document.fullscreenElement === document.querySelector('.table')
     || document.querySelector('.table').classList.contains('table-fullscreen');
-  const fits = left.scrollHeight <= window.innerHeight - hud;
+  const fits = card.offsetHeight <= window.innerHeight - hud;
   left.classList.toggle('left-pinned', !full && window.innerWidth >= 1900 && fits);
 }
 

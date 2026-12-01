@@ -118,7 +118,8 @@ button.good { border-color: #2f6b4b; background: #173428; color: #d5ffe7; }
 @media (min-width: 1900px) {
   .table { grid-template-columns: minmax(0, 1fr) clamp(500px, calc(42% * var(--panel-scale)), 68%); }
   .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-  .left.left-pinned { position: sticky; top: var(--hud, 66px); align-self: start; }
+  .left { align-self: stretch; }
+  .left.left-pinned .board-card { position: sticky; top: var(--hud, 66px); }
   .market-card.expanded-market { grid-column: 1 / -1; grid-row: 2; }
 }
 /* Between the rail layout and one column, the market keeps its old full-width row
