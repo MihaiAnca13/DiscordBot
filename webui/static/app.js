@@ -81,6 +81,7 @@ const state = {
   isDevMode: false,
   collapsedBoards: new Set(),
   marketBeforeResearch: null,
+  marketSize: localStorage.getItem('eclipse-market-size') === 'small' ? 'small' : 'large',
   seat: '',
   view: null,
   catalog: { techs: {}, parts: {} },
@@ -957,6 +958,12 @@ function renderBoard(view) {
 }
 
 // -------------------------------------------------------------------- market
+function applyMarketSize() {
+  document.querySelectorAll('[data-market-size]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.marketSize === state.marketSize));
+  });
+}
+
 function trackLabel(track) {
   return { military: 'Military', grid: 'Grid', nano: 'Nano', any: 'Rare' }[track] || track;
 }
@@ -1015,11 +1022,16 @@ function renderMarket(view) {
     if (!wasChoosing) {
       state.marketBeforeResearch =
         document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
-      document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+      if (state.marketSize === 'large') {
+        document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+      }
     }
     document.getElementById('market-toggle').setAttribute('aria-expanded', 'true');
     document.getElementById('market-content').classList.remove('collapsed');
     document.getElementById('market-content').inert = false;
+    if (state.marketSize === 'small' && card.parentElement !== document.querySelector('.right')) {
+      document.querySelector('.right').appendChild(card);
+    }
   } else {
     if (wasChoosing && state.marketBeforeResearch === false) {
       // Research expanded the market; put it back when the choices finish.
@@ -1029,7 +1041,7 @@ function renderMarket(view) {
     }
     state.marketBeforeResearch = null;
     const expanded = document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
-    const wide = expanded && !(view.battles || []).length;
+    const wide = state.marketSize === 'large' && expanded && !(view.battles || []).length;
     card.classList.toggle('expanded-market', wide);
     if (wide) document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
     else if (card.parentElement !== document.querySelector('.right')) document.querySelector('.right').appendChild(card);
@@ -2065,6 +2077,14 @@ function bind() {
     content.inert = !isExpanded;
     if (state.view) render(state.view, true);
   });
+  document.querySelectorAll('[data-market-size]').forEach((button) => {
+    button.addEventListener('click', () => {
+      state.marketSize = button.dataset.marketSize;
+      localStorage.setItem('eclipse-market-size', state.marketSize);
+      applyMarketSize();
+      if (state.view) render(state.view, true);
+    });
+  });
   document.querySelectorAll('[data-reference]').forEach((button) => {
     button.addEventListener('click', () => {
       if (!state.view) return;
@@ -2196,6 +2216,7 @@ function bind() {
 
 async function main() {
   bind();
+  applyMarketSize();
   try {
     state.catalog = await api.catalog();
   } catch (error) {

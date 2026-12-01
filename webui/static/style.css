@@ -747,10 +747,15 @@ body.resolving #action-dock, body.resolving #tech-market, body.resolving #board-
 .rendered-player { min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 0; overflow: hidden; }
 .rendered-player.you { border-color: var(--cyan2); }
 
-.market-card > .card-head { width: 100%; cursor: pointer; text-align: left; background: transparent; border: 0; }
+.market-head { width: 100%; border-bottom: 0; }
+.market-title { flex: 1; padding: 0; text-align: left; background: transparent; border: 0; }
+.market-size { display: flex; gap: 4px; }
+.market-size button { padding: 2px 7px; font-size: 11px; color: var(--muted); }
+.market-size button[aria-pressed="true"] { background: #1d3546; border-color: var(--cyan); color: var(--text); }
 .market-card [aria-expanded="false"] h2::before { content: '▸ '; }
 .market-card [aria-expanded="true"] h2::before { content: '▾ '; }
 .market-stage { position: relative; width: 66.6667%; margin-inline: auto; }
+.right > .market-card .market-stage { width: 100%; }
 .market-stage .rendered-panel { width: 100%; }
 
 .turn-status { display: flex; align-items: center; gap: 8px; }
