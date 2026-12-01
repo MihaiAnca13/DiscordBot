@@ -66,10 +66,16 @@
     <section class="right">
       <div id="action-dock" class="action-dock"></div>
       <section class="card market-card">
-        <button id="market-toggle" class="card-head" aria-expanded="true" aria-controls="market-content" type="button">
-          <h2>Tech market</h2>
+        <div class="card-head market-head">
+          <button id="market-toggle" class="market-title" aria-expanded="true" aria-controls="market-content" type="button">
+            <h2>Tech market</h2>
+          </button>
+          <div class="market-size" role="group" aria-label="Tech market size">
+            <button type="button" data-market-size="small" aria-pressed="false" title="Open under Latest action">Small</button>
+            <button type="button" data-market-size="large" aria-pressed="true" title="Open full width under the map">Large</button>
+          </div>
           <span id="market-note" class="note"></span>
-        </button>
+        </div>
         <div id="market-content" class="market-content"><div class="market-clip"><div id="tech-market" class="tech-market"></div></div></div>
       </section>
     </section>
