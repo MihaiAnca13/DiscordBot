@@ -170,6 +170,20 @@ def test_discord_sends_omit_unused_optional_arguments(store, run, target, attach
         assert calls[0][key] is value
 
 
+def test_web_draft_prompts_mention_the_player_id_not_the_display_name(store, run, start_game):
+    game, channel = start_game()
+    game.gamestate.update(setup_finished=False, draftingPlayers=[1, 2], draftedFactions=[],
+                          bannedFactions=[], draftMessages=[])
+    game.update()
+    interaction = WebInteraction(store, game.game_id, "1", channel_name="aeb1-actions",
+                                 members={"names": {"1": "jozajoza", "2": "Methes"},
+                                          "colors": ["blue", "red"]})
+    run(DraftButtons.sendDraftOptions(game, interaction.channel,
+                                      f"{interaction.guild.get_member(2).mention}, please draft a faction."))
+    content = store.get(store.pending_messages(game.game_id, "1")[0]["id"])["content"]
+    assert content.startswith("<@2>,")
+
+
 def test_setup_draft_channel_records_choices_and_deletes_real_message(store, run, start_game, monkeypatch, tmp_path):
     game, channel = start_game()
     game.gamestate.update(setup_finished=False, draftingPlayers=[1, 2], draftedFactions=[], bannedFactions=[], draftMessages=[])

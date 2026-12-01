@@ -680,7 +680,9 @@ class WebApp:
                 game = self.game(game_id)
             except (OSError, ValueError):
                 continue
-            if game.gamestate.get("gameEnded") or (game_id not in active_ids and game.gamestate.get("setup_finished")):
+            if game.gamestate.get("gameEnded") or (
+                    game_id not in active_ids and game.gamestate.get("setup_finished")
+                    and not game.preGameTasks()):
                 continue
             names, _colors = self._parts(game_id, game)
             games.append({
