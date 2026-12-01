@@ -104,6 +104,7 @@ button.good { border-color: #2f6b4b; background: #173428; color: #d5ffe7; }
 
 /* ---------------------------------------------------------------- layout */
 .table {
+  --panel-scale: 1;
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(440px, 1fr);
   gap: 14px;
@@ -112,6 +113,21 @@ button.good { border-color: #2f6b4b; background: #173428; color: #d5ffe7; }
 }
 .left { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.side { display: contents; }
+/* The player rail shares the first screen with the map on very wide monitors. */
+@media (min-width: 1900px) {
+  .table { grid-template-columns: minmax(0, 1fr) clamp(500px, calc(42% * var(--panel-scale)), 68%); }
+  .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .left.left-pinned { position: sticky; top: var(--hud, 66px); align-self: start; }
+}
+/* Between the rail layout and one column, the market keeps its old full-width row
+   and the player boards keep the full page width. */
+@media (min-width: 1181px) and (max-width: 1899px) {
+  .left { grid-column: 1; grid-row: 1; }
+  .right { grid-column: 2; grid-row: 1; }
+  .market-card.expanded-market { grid-column: 1 / -1; grid-row: 2; }
+  .players-card { grid-column: 1 / -1; grid-row: 3; }
+}
 .battle-index { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; scroll-margin-top: 150px; }
 .battle-index a {
   color: var(--muted); text-decoration: none; padding: 6px 10px;
@@ -144,7 +160,7 @@ button.good { border-color: #2f6b4b; background: #173428; color: #d5ffe7; }
 /* ---------------------------------------------------------------- board */
 .board-card { overflow: hidden; }
 .board-viewport {
-  position: relative; height: min(64vh, 690px); min-height: 320px;
+  position: relative; height: clamp(320px, 72dvh, 800px); min-height: 320px;
   overflow: hidden; background: #05070a; cursor: grab;
   touch-action: none;
 }
@@ -284,14 +300,69 @@ button.piece.planet:focus-visible { background: transparent; }
   color: var(--faint); font-size: 11px; letter-spacing: .04em;
 }
 .board-tools { display: flex; align-items: center; gap: 6px; }
-/* The card keeps its header and hint in full screen: they hold the way out. */
-.board-card:fullscreen, .board-card.board-fullscreen {
-  display: flex; flex-direction: column; width: 100%; height: 100%;
+#rail-toggle { display: none; }
+.panel-size { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.panel-size span {
+  min-width: 38px; text-align: center; font-size: 11px;
+  color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.panel-size button { width: 26px; height: 26px; }
+@media (max-width: 1899px) {
+  .panel-size { display: none; }
+}
+/* Full screen is the table: the map on the left, the player panels on the right.
+   The card keeps its header and hint: they hold the way out. */
+.table:fullscreen, .table.table-fullscreen {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(300px, calc(40% * var(--panel-scale, 1)), 66%);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+  width: 100%; height: 100vh; max-height: 100vh;
+  padding: 10px; overflow: hidden; background: #05070a;
+}
+.table.table-fullscreen { position: fixed; inset: 0; z-index: 80; }
+.table:fullscreen .battle-index, .table:fullscreen .right,
+.table:fullscreen .market-card { display: none; }
+.table:fullscreen .left {
+  grid-column: 1; grid-row: 1; position: static;
+  display: flex; flex-direction: column; min-height: 0;
+}
+.table:fullscreen .board-card {
+  flex: 1; display: flex; flex-direction: column; min-height: 0;
   border: 0; border-radius: 0; background: #05070a;
 }
-.board-card.board-fullscreen { position: fixed; inset: 0; z-index: 80; }
-.board-card:fullscreen .board-viewport,
-.board-card.board-fullscreen .board-viewport { flex: 1; height: auto; min-height: 0; }
+.table:fullscreen .board-viewport { flex: 1; height: auto; min-height: 0; }
+.table:fullscreen .side {
+  grid-column: 2; grid-row: 1;
+  display: flex; flex-direction: column; min-height: 0;
+}
+.table:fullscreen .players-card {
+  flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+.table:fullscreen .players-card .card-head { position: static; }
+.table:fullscreen .players { flex: 1; overflow-y: auto; }
+.table:fullscreen #rail-toggle { display: inline-flex; }
+.table:fullscreen .panel-size { display: flex; }
+.table.rail-hidden:fullscreen, .table.table-fullscreen.rail-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+.table.rail-hidden:fullscreen .side,
+.table.table-fullscreen.rail-hidden .side { display: none; }
+/* Portrait and narrow screens stack: map on top, panels beneath it. */
+@media (max-width: 1100px), (orientation: portrait) {
+  .table:fullscreen, .table.table-fullscreen {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 42vh);
+  }
+  .table:fullscreen .side, .table.table-fullscreen .side {
+    grid-column: 1; grid-row: 2;
+  }
+  .table:fullscreen .panel-size { display: none; }
+  .table.rail-hidden:fullscreen, .table.table-fullscreen.rail-hidden {
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
 
 /* ---------------------------------------------------------------- market */
 .tech-market { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
@@ -707,7 +778,8 @@ body.resolving #action-dock, body.resolving #tech-market, body.resolving #board-
 /* ---------------------------------------------------------------- narrow */
 @media (max-width: 1180px) {
   .table { grid-template-columns: 1fr; }
-  .left, .right { display: contents; }
+  .left, .right, .side { display: contents; }
+  .left.left-pinned { position: static; }
   .board-card { order: 1; }
   .action-dock { order: 2; }
   .battle-index { order: 0; }
@@ -715,6 +787,7 @@ body.resolving #action-dock, body.resolving #tech-market, body.resolving #board-
   .players-card { order: 4; }
   .board-viewport { height: 56vh; }
   .players-card .card-head { position: static; }
+  .panel-size { display: none; }
 }
 @media (max-width: 700px) {
   .topbar { gap: 8px; padding: 8px 10px; }
@@ -744,7 +817,7 @@ body.resolving #action-dock, body.resolving #tech-market, body.resolving #board-
 .rendered-panel { display: block; width: 100%; height: auto; cursor: zoom-in; }
 .players-card { grid-column: 1 / -1; min-width: 0; }
 .players { display: flex; flex-direction: column; gap: 4px; padding: 0; }
-.rendered-player { min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 0; overflow: hidden; }
+.rendered-player { min-width: 0; border: 1px solid var(--line); border-radius: 4px; padding: 0; overflow: hidden; flex: none; }
 .rendered-player.you { border-color: var(--cyan2); }
 
 .market-head { width: 100%; border-bottom: 0; }
@@ -841,7 +914,7 @@ button, select, input, summary, a { touch-action: manipulation; }
   .battle-back { display: grid; place-items: center; width: 40px; height: 40px; }
 }
 
-.board-viewport { height: min(64dvh, 690px); }
+.board-viewport { height: clamp(320px, 72dvh, 800px); }
 .battle-chat { max-height: 70dvh; }
 #history-dialog, #faction-dialog, #reference-dialog, #new-game-dialog { max-height: 88dvh; }
 

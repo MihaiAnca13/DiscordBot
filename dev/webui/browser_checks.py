@@ -70,19 +70,37 @@ def main():
         one.locator("#zoom-fit").click()
         check("fit restores the whole map", abs(one.evaluate("state.zoom") - zoom_before) < 0.01)
 
+        normal_height = one.locator("#board-viewport").bounding_box()["height"]
         one.locator("#zoom-full").click()
         one.wait_for_function("document.fullscreenElement "
-                              "|| document.querySelector('.board-card.board-fullscreen')")
+                              "|| document.querySelector('.table.table-fullscreen')")
         one.wait_for_timeout(300)
         full_height = one.locator("#board-viewport").bounding_box()["height"]
-        check("full screen grows the map", full_height > 700, f"{full_height:.0f}px")
+        check("full screen grows the map", full_height > normal_height + 50,
+              f"{normal_height:.0f}→{full_height:.0f}px")
+        check("full screen shows the player rail",
+              one.locator(".side .players-card").count() == 1
+              and one.locator(".side .players-card").bounding_box() is not None)
+        rail_before = one.locator(".players-card").bounding_box()["width"]
+        one.locator("#panel-smaller").click()
+        one.wait_for_timeout(200)
+        rail_after = one.locator(".players-card").bounding_box()["width"]
+        check("panel size shrinks the player rail", rail_after < rail_before,
+              f"{rail_before:.0f}→{rail_after:.0f}px")
+        one.locator("#panel-bigger").click()
+        one.locator("#rail-toggle").click()
+        one.wait_for_timeout(200)
+        check("players can be hidden in full screen",
+              one.locator(".side").bounding_box() is None)
+        one.locator("#rail-toggle").click()
+        one.wait_for_timeout(200)
         one.screenshot(path=str(ARTIFACTS / "check-fullscreen.png"))
         one.locator("#zoom-full").click()
         one.wait_for_function("!document.fullscreenElement "
-                              "&& !document.querySelector('.board-card.board-fullscreen')")
+                              "&& !document.querySelector('.table.table-fullscreen')")
         one.wait_for_timeout(300)
         check("leaving full screen restores the card",
-              one.locator("#board-viewport").bounding_box()["height"] < 700)
+              one.locator("#board-viewport").bounding_box()["height"] < normal_height + 5)
 
         one.locator("#market-toggle").click()
         one.wait_for_timeout(300)

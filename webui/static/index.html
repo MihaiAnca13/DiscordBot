@@ -45,6 +45,7 @@
           <h2>Galaxy</h2>
           <div class="board-tools">
             <span id="board-note" class="note"></span>
+            <button id="rail-toggle" class="ghost small" type="button" title="Show player panels" aria-pressed="true">Players</button>
             <button id="zoom-out" class="icon" title="Zoom out">−</button>
             <button id="zoom-in" class="icon" title="Zoom in">+</button>
             <button id="zoom-fit" class="ghost small">Fit</button>
@@ -63,29 +64,36 @@
 
     </section>
 
-    <section class="right">
-      <div id="action-dock" class="action-dock"></div>
-      <section class="card market-card">
-        <div class="card-head market-head">
-          <button id="market-toggle" class="market-title" aria-expanded="true" aria-controls="market-content" type="button">
-            <h2>Tech market</h2>
-          </button>
-          <div class="market-size" role="group" aria-label="Tech market size">
-            <button type="button" data-market-size="small" aria-pressed="false" title="Open under Latest action">Small</button>
-            <button type="button" data-market-size="large" aria-pressed="true" title="Open full width under the map">Large</button>
+    <div class="side">
+      <section class="right">
+        <div id="action-dock" class="action-dock"></div>
+        <section class="card market-card">
+          <div class="card-head market-head">
+            <button id="market-toggle" class="market-title" aria-expanded="true" aria-controls="market-content" type="button">
+              <h2>Tech market</h2>
+            </button>
+            <div class="market-size" role="group" aria-label="Tech market size">
+              <button type="button" data-market-size="small" aria-pressed="false" title="Open in the side column">Small</button>
+              <button type="button" data-market-size="large" aria-pressed="true" title="Open under the map">Large</button>
+            </div>
+            <span id="market-note" class="note"></span>
           </div>
-          <span id="market-note" class="note"></span>
-        </div>
-        <div id="market-content" class="market-content"><div class="market-clip"><div id="tech-market" class="tech-market"></div></div></div>
+          <div id="market-content" class="market-content"><div class="market-clip"><div id="tech-market" class="tech-market"></div></div></div>
+        </section>
       </section>
-    </section>
       <section class="card players-card">
         <div class="card-head">
           <div class="players-heading"><h2>Players</h2><button id="toggle-player-boards" class="icon" type="button" title="Collapse all player boards" aria-label="Collapse all player boards">▴</button></div>
+          <div id="panel-size" class="panel-size" role="group" aria-label="Player panel size">
+            <button id="panel-smaller" class="icon" type="button" title="Smaller player panels" aria-label="Smaller player panels">−</button>
+            <span id="panel-value">100%</span>
+            <button id="panel-bigger" class="icon" type="button" title="Larger player panels" aria-label="Larger player panels">+</button>
+          </div>
           <span id="players-note" class="note"></span>
         </div>
         <div id="players" class="players"></div>
       </section>
+    </div>
   </main>
 
   <dialog id="new-game-dialog" class="sheet">

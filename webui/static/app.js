@@ -82,6 +82,8 @@ const state = {
   collapsedBoards: new Set(),
   marketBeforeResearch: null,
   marketSize: localStorage.getItem('eclipse-market-size') === 'small' ? 'small' : 'large',
+  panelScale: Math.min(1.5, Math.max(0.7,
+    Number(localStorage.getItem('eclipse-panel-scale')) || 1)),
   seat: '',
   view: null,
   catalog: { techs: {}, parts: {} },
@@ -446,42 +448,60 @@ function bindBoardPan() {
   document.getElementById('zoom-out').addEventListener('click', () => zoomAt(1 / 1.25));
   document.getElementById('zoom-fit').addEventListener('click', fitBoard);
 
-  // iOS has no element full screen, so the card falls back to a fixed overlay.
-  const boardCard = el.viewport.closest('.board-card');
+  // Full screen is the table: the map and the player panels share it.
+  // iOS has no element full screen, so it falls back to a fixed overlay.
+  const table = document.querySelector('.table');
   const fullButton = document.getElementById('zoom-full');
+  const railButton = document.getElementById('rail-toggle');
+  const inFull = () => document.fullscreenElement === table
+    || table.classList.contains('table-fullscreen');
   const markFull = (on) => {
     fullButton.textContent = on ? '⤡' : '⛶';
     fullButton.title = on ? 'Exit full screen' : 'Full screen';
     fullButton.setAttribute('aria-label', fullButton.title);
     fullButton.setAttribute('aria-pressed', String(on));
   };
+  const markRail = () => {
+    const hidden = table.classList.contains('rail-hidden');
+    railButton.setAttribute('aria-pressed', String(!hidden));
+    railButton.title = hidden ? 'Show player panels' : 'Hide player panels';
+  };
+  const afterLayout = () => {
+    markFull(inFull());
+    markRail();
+    syncPinnedMap();
+    requestAnimationFrame(() => { if (state.boardLoaded) fitBoard(); });
+  };
   const fakeFull = () => {
-    boardCard.classList.add('board-fullscreen');
-    markFull(true);
-    fitBoard();
+    table.classList.add('table-fullscreen');
+    afterLayout();
   };
   const leaveFakeFull = () => {
-    boardCard.classList.remove('board-fullscreen');
-    markFull(false);
-    fitBoard();
+    table.classList.remove('table-fullscreen');
+    table.classList.remove('rail-hidden');
+    afterLayout();
   };
   fullButton.addEventListener('click', async () => {
     if (document.fullscreenElement) return document.exitFullscreen();
-    if (boardCard.classList.contains('board-fullscreen')) return leaveFakeFull();
-    if (!boardCard.requestFullscreen) return fakeFull();
+    if (table.classList.contains('table-fullscreen')) return leaveFakeFull();
+    if (!table.requestFullscreen) return fakeFull();
     try {
-      await boardCard.requestFullscreen();
+      await table.requestFullscreen();
     } catch {
       fakeFull();
     }
   });
+  railButton.addEventListener('click', () => {
+    table.classList.toggle('rail-hidden');
+    markRail();
+    requestAnimationFrame(() => { if (state.boardLoaded) fitBoard(); });
+  });
   document.addEventListener('fullscreenchange', () => {
-    const on = document.fullscreenElement === boardCard;
-    markFull(on);
-    if (on) requestAnimationFrame(fitBoard);
+    if (!inFull()) table.classList.remove('rail-hidden');
+    afterLayout();
   });
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && boardCard.classList.contains('board-fullscreen')) leaveFakeFull();
+    if (event.key === 'Escape' && table.classList.contains('table-fullscreen')) leaveFakeFull();
   });
 }
 
@@ -958,10 +978,45 @@ function renderBoard(view) {
 }
 
 // -------------------------------------------------------------------- market
+const wideRail = window.matchMedia('(min-width: 1900px)');
+
+function marketHome() {
+  // Under the map in rail mode; full width between the rail layout and one column.
+  return wideRail.matches ? document.querySelector('.left') : document.querySelector('.table');
+}
+
 function applyMarketSize() {
   document.querySelectorAll('[data-market-size]').forEach((button) => {
     button.setAttribute('aria-pressed', String(button.dataset.marketSize === state.marketSize));
   });
+}
+
+// ------------------------------------------------------- panel size and pinning
+function applyPanelScale() {
+  document.querySelector('.table').style.setProperty('--panel-scale', String(state.panelScale));
+  document.getElementById('panel-value').textContent = `${Math.round(state.panelScale * 100)}%`;
+  document.getElementById('panel-smaller').disabled = state.panelScale <= 0.7;
+  document.getElementById('panel-bigger').disabled = state.panelScale >= 1.5;
+  syncPinnedMap();
+}
+
+function changePanelScale(delta) {
+  state.panelScale = Math.round(Math.min(1.5, Math.max(0.7, state.panelScale + delta)) * 100) / 100;
+  localStorage.setItem('eclipse-panel-scale', String(state.panelScale));
+  applyPanelScale();
+  if (state.fitted) requestAnimationFrame(fitBoard);
+}
+
+// Pin the galaxy beside the player rail only while the whole left column fits.
+function syncPinnedMap() {
+  const left = document.querySelector('.left');
+  const topbar = document.querySelector('.topbar');
+  const hud = (topbar ? topbar.offsetHeight : 57) + 8;
+  document.documentElement.style.setProperty('--hud', `${hud}px`);
+  const full = document.fullscreenElement === document.querySelector('.table')
+    || document.querySelector('.table').classList.contains('table-fullscreen');
+  const fits = left.scrollHeight <= window.innerHeight - hud;
+  left.classList.toggle('left-pinned', !full && window.innerWidth >= 1900 && fits);
 }
 
 function trackLabel(track) {
@@ -1023,7 +1078,7 @@ function renderMarket(view) {
       state.marketBeforeResearch =
         document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
       if (state.marketSize === 'large') {
-        document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+        marketHome().appendChild(card);
       }
     }
     document.getElementById('market-toggle').setAttribute('aria-expanded', 'true');
@@ -1043,7 +1098,7 @@ function renderMarket(view) {
     const expanded = document.getElementById('market-toggle').getAttribute('aria-expanded') === 'true';
     const wide = state.marketSize === 'large' && expanded && !(view.battles || []).length;
     card.classList.toggle('expanded-market', wide);
-    if (wide) document.querySelector('.table').insertBefore(card, document.querySelector('.players-card'));
+    if (wide) marketHome().appendChild(card);
     else if (card.parentElement !== document.querySelector('.right')) document.querySelector('.right').appendChild(card);
   }
   const stage = document.createElement('div');
@@ -2085,6 +2140,8 @@ function bind() {
       if (state.view) render(state.view, true);
     });
   });
+  document.getElementById('panel-smaller').addEventListener('click', () => changePanelScale(-0.1));
+  document.getElementById('panel-bigger').addEventListener('click', () => changePanelScale(0.1));
   document.querySelectorAll('[data-reference]').forEach((button) => {
     button.addEventListener('click', () => {
       if (!state.view) return;
@@ -2188,6 +2245,7 @@ function bind() {
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      syncPinnedMap();
       // A rotated tablet keeps a user's zoom, but a fitted board follows the new shape.
       if (state.fitPending || state.fitted) fitBoard();
     }, 150);
@@ -2217,6 +2275,13 @@ function bind() {
 async function main() {
   bind();
   applyMarketSize();
+  applyPanelScale();
+  new ResizeObserver(syncPinnedMap).observe(document.querySelector('.left'));
+  new ResizeObserver(syncPinnedMap).observe(document.querySelector('.topbar'));
+  wideRail.addEventListener('change', () => {
+    if (state.view) renderMarket(state.view);
+    syncPinnedMap();
+  });
   try {
     state.catalog = await api.catalog();
   } catch (error) {
