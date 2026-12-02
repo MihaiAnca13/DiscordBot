@@ -29,8 +29,8 @@ from helpers.ShipHelper import PlayerShip
 from listeners.ButtonListener import ButtonListener
 from webui import catalog
 from webui.auth import install_auth
-from webui.render import (SOURCE_H, SOURCE_W, TILE_H, TILE_W, board_meta, render_board,
-                          render_tile_preview, render_panel, rotate_tile_point)
+from webui.render import (SOURCE_H, SOURCE_W, TILE_H, TILE_W, board_meta, panel_hash,
+                          render_board, render_tile_preview, render_panel, rotate_tile_point)
 from webui.store import FeedStore, buttons_from_view, view_from_buttons
 from webui.transport import WebInteraction, combat_context
 
@@ -680,7 +680,9 @@ class WebApp:
                 game = self.game(game_id)
             except (OSError, ValueError):
                 continue
-            if game.gamestate.get("gameEnded") or (game_id not in active_ids and game.gamestate.get("setup_finished")):
+            if game.gamestate.get("gameEnded") or (
+                    game_id not in active_ids and game.gamestate.get("setup_finished")
+                    and not game.preGameTasks()):
                 continue
             names, _colors = self._parts(game_id, game)
             games.append({
@@ -830,10 +832,17 @@ class WebApp:
             return web.json_response({"error": "unknown game"}, status=404)
         if path is None:
             return web.json_response({"error": "player has not drafted a faction"}, status=404)
+        if request.query.get("meta") == "1":
+            digest = await asyncio.to_thread(panel_hash, path)
+            return web.json_response({"hash": digest})
+        wanted = request.query.get("h")
+        if wanted and await asyncio.to_thread(panel_hash, path) != wanted:
+            # The save moved on between the hash check and the image request.
+            return web.json_response({"error": "panel changed"}, status=404)
         if panel in blueprint_panels and request.query.get("layout") == "1":
             return web.FileResponse(f"{path}.json", headers={"Cache-Control": "no-cache"})
         response = web.FileResponse(path)
-        response.headers["Cache-Control"] = "no-cache"
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
 
     async def api_tile(self, request):

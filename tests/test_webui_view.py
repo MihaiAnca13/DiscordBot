@@ -492,6 +492,15 @@ def test_ended_game_is_hidden_from_list(start_game, app, run):
     assert all(row["id"] != game.game_id for row in json.loads(run(app.api_games(None)).text)["games"])
 
 
+def test_game_with_a_pending_pre_game_task_stays_listed(start_game, app, run, games_dir):
+    game, channel = start_game()
+    game.gamestate["pre_game"] = {"first_player": "1", "tasks": [["1", "setup_tech"]], "started": False}
+    game.update()
+    assert not (games_dir / f"{game.game_id}_saveFile.json").exists()
+    games = json.loads(run(app.api_games(None)).text)["games"]
+    assert any(row["id"] == game.game_id for row in games)
+
+
 def test_a_carapace_press_leaves_the_pending_roll_alone(store, app, run):
     blue = store.record("aeb1", "aeb1-Round 1, Tile 102, Combat", content="Combat",
                         buttons=[

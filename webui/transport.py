@@ -118,10 +118,10 @@ class _Role:
 
 
 class _Member:
-    def __init__(self, display_name, roles=()):
+    def __init__(self, display_name, user_id, roles=()):
         self.display_name = display_name
+        self.mention = f"<@{user_id}>"
         self.roles = list(roles)
-        self.mention = f"<@{display_name}>"
 
 
 class WebUser:
@@ -148,9 +148,7 @@ class WebGuild:
 
     def get_member(self, user_id):
         name = self._members.get(str(user_id))
-        if name is None:
-            return _Member(str(user_id), roles=[])
-        return _Member(name, roles=[])
+        return _Member(name or str(user_id), user_id, roles=[])
 
 
 # --------------------------------------------------------------------------

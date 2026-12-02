@@ -2,7 +2,10 @@
 
 Rendering is the slow part (seconds), so the URL carries a version taken from the
 save file's mtime and size: the browser keeps the image until the state changes.
+Panels also report a hash of their bytes, so a client can keep showing its image
+when a new state happens to render exactly the same picture.
 """
+import hashlib
 import json
 import math
 import os
@@ -264,3 +267,9 @@ def render_panel(games_path, game_id, panel, seat, cache_dir):
             if os.path.exists(f"{stale}.json"):
                 os.unlink(f"{stale}.json")
     return target
+
+
+def panel_hash(path):
+    """The digest of the rendered bytes: equal pictures share it across save states."""
+    with open(path, "rb") as handle:
+        return hashlib.sha1(handle.read()).hexdigest()
