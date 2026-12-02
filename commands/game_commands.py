@@ -5,7 +5,7 @@ from Buttons.Turn import TurnButtons
 from discord.ext import commands
 from discord import app_commands
 from helpers.CombatHelper import Combat
-from helpers.GamestateHelper import GamestateHelper
+from helpers.GamestateHelper import GamestateHelper, LIVE_MAP_TEXT, live_map_view
 from helpers.DrawHelper import DrawHelper
 from helpers.PlayerHelper import PlayerHelper
 
@@ -159,6 +159,12 @@ class GameCommands(commands.GroupCog, name="game"):
         # elapsed_time = end_time - start_time
         # print("Total elapsed time for show game command:"
         #       + f" {elapsed_time:.2f} seconds")
+
+    @app_commands.command(name="live_map", description="Post the pinned Live Map button in this channel")
+    async def live_map(self, interaction: discord.Interaction):
+        GamestateHelper(interaction.channel)  # fails outside a game channel, like the other game commands
+        await interaction.response.send_message(LIVE_MAP_TEXT, view=live_map_view())
+        await (await interaction.original_response()).pin()
 
     @app_commands.command(name="undo_to_last_turn_start")
     async def undo_to_last_turn_start(self, interaction: discord.Interaction):

@@ -7,7 +7,7 @@ from discord.ext import commands
 from discord import app_commands
 from typing import Optional
 from setup.GameInit import GameInit
-from helpers.GamestateHelper import GamestateHelper
+from helpers.GamestateHelper import GamestateHelper, LIVE_MAP_TEXT, live_map_view
 from helpers.DrawHelper import DrawHelper
 from helpers import FactionData
 from helpers.FactionReference import faction_references
@@ -285,6 +285,7 @@ class SetupCommands(commands.GroupCog, name="setup"):
                                                               category=category, overwrites=overwrites)
         thread_name = f'aeb{config.game_number}-bot-map-updates'
         thread = await actions.create_thread(name=thread_name, auto_archive_duration=10080,type=discord.ChannelType.public_thread)
+        await (await actions.send(LIVE_MAP_TEXT, view=live_map_view())).pin()
         new_game.update_num()
         if player_count < 2:
             player_count = 2

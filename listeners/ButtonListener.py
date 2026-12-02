@@ -71,6 +71,10 @@ class ButtonListener(commands.Cog):
             if interaction.data.get("custom_id", "").startswith("community_sheet:"):
                 await FactionSheet.answer(interaction)
                 return
+            if interaction.data.get("custom_id") == "liveMap":
+                # Launching must be the interaction's first response, so no acknowledge.
+                await interaction.response.launch_activity()
+                return
             # One feed for both surfaces: a Discord press records the prompts it posts.
             interaction = runtime.record(interaction)
             start = datetime.now()

@@ -26,6 +26,14 @@ NEBULA_WEDGES = {"": (1, 2), "b": (0, 5), "c": (3, 4)}
 
 ALLIANCE_TILES = ["nova", "flare", "vortex"]
 LAST_ROUND = 8
+LIVE_MAP_TEXT = "Open the live map: pan, zoom, updates on its own."
+
+
+def live_map_view():
+    """The button that launches the Discord Activity (handled in ButtonListener)."""
+    view = View()
+    view.add_item(Button(label="Live Map", style=discord.ButtonStyle.green, custom_id="liveMap"))
+    return view
 
 
 def areAlliedByPlayer(playerA, playerB):
