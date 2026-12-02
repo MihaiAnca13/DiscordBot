@@ -76,7 +76,9 @@ def install_auth(app, surface):
 
     @web.middleware
     async def authenticate(request, handler):
-        if request.path.startswith("/auth/"):
+        # The Activity runs inside Discord with no cookie; it only shows the map
+        # picture already public in the game's map-updates thread.
+        if request.path.startswith(("/auth/", "/activity/")) or request.path == "/activity":
             return await handler(request)
         user_id = surface.store.session_user(request.cookies.get("session", ""))
         if user_id is None:

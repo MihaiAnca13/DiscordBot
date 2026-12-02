@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Live Map</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; overflow: hidden; touch-action: none; }
+  #map { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-drag: none; }
+  #fit { position: fixed; right: 12px; bottom: 12px; padding: 8px 14px; font: 600 14px system-ui, sans-serif;
+         color: #fff; background: #5865f2; border: 0; border-radius: 6px; cursor: pointer; }
+  #status { position: fixed; left: 12px; bottom: 12px; color: #aaa; font: 13px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<img id="map" alt="Game map" draggable="false">
+<button id="fit" type="button">Fit</button>
+<div id="status">Loading map…</div>
+<script>
+const params = new URLSearchParams(location.search);
+const channel = params.get("channel_id") || params.get("channel") || "";
+// Discord's Embedded App SDK handshake; it is all the SDK does that this page needs.
+if (params.get("frame_id")) {
+  (window.parent.opener || window.parent).postMessage([0, {
+    v: 1, encoding: "json", client_id: "__CLIENT_ID__", frame_id: params.get("frame_id")}],
+    document.referrer || "*");
+}
+
+const img = document.getElementById("map");
+const status = document.getElementById("status");
+let scale = 1, x = 0, y = 0, shown = null;
+
+function draw() { img.style.transform = `translate(${x}px, ${y}px) scale(${scale})`; }
+function fit() {
+  if (!img.naturalWidth) return;
+  scale = Math.min(innerWidth / img.naturalWidth, innerHeight / img.naturalHeight);
+  x = (innerWidth - img.naturalWidth * scale) / 2;
+  y = (innerHeight - img.naturalHeight * scale) / 2;
+  draw();
+}
+function zoomAt(px, py, factor) {
+  const next = Math.min(8, Math.max(0.05, scale * factor));
+  x = px - (px - x) * next / scale;
+  y = py - (py - y) * next / scale;
+  scale = next;
+  draw();
+}
+
+addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); },
+                 { passive: false });
+addEventListener("resize", fit);
+document.getElementById("fit").onclick = fit;
+img.addEventListener("dblclick", e => zoomAt(e.clientX, e.clientY, 2));
+
+// One pointer drags; two pointers pinch and pan around their midpoint.
+const pointers = new Map();
+let last = null;
+function gesture() {
+  const [a, b] = [...pointers.values()];
+  return b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }
+           : { x: a.x, y: a.y, d: 0 };
+}
+addEventListener("pointerdown", e => {
+  if (e.target.id === "fit") return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  last = gesture();
+});
+addEventListener("pointermove", e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const now = gesture();
+  x += now.x - last.x;
+  y += now.y - last.y;
+  if (now.d && last.d) zoomAt(now.x, now.y, now.d / last.d); else draw();
+  last = now;
+});
+function lift(e) { pointers.delete(e.pointerId); last = pointers.size ? gesture() : null; }
+addEventListener("pointerup", lift);
+addEventListener("pointercancel", lift);
+
+async function refresh() {
+  try {
+    const response = await fetch(`latest?channel=${encodeURIComponent(channel)}`, { cache: "no-store" });
+    if (!response.ok) { status.textContent = response.status === 404 ? "No map posted for this game yet." : "Map unavailable."; return; }
+    const { id } = await response.json();
+    if (id === shown) return;
+    const first = shown === null;
+    shown = id;
+    img.onload = () => { status.textContent = ""; if (first) fit(); };
+    img.src = `map?channel=${encodeURIComponent(channel)}&id=${id}`;
+  } catch (error) {
+    status.textContent = "Map unavailable.";
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

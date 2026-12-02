@@ -11,6 +11,7 @@ import re
 import traceback
 
 from aiohttp import web
+import discord
 from discord.ui import View
 from Buttons.Draft import DraftButtons
 from setup.GameInit import GameInit
@@ -27,7 +28,7 @@ from helpers.ImageCache import ImageCacheHelper
 from helpers.PlayerHelper import PlayerHelper
 from helpers.ShipHelper import PlayerShip
 from listeners.ButtonListener import ButtonListener
-from webui import catalog
+from webui import catalog, runtime
 from webui.auth import install_auth
 from webui.render import (SOURCE_H, SOURCE_W, TILE_H, TILE_W, board_meta, panel_hash,
                           render_board, render_tile_preview, render_panel, rotate_tile_point)
@@ -338,6 +339,8 @@ class WebApp:
         self.guild_name = guild_name
         self._snapshots = {}
         self._geometry = {}
+        self._activity_maps = {}
+        self._activity_image = (None, b"")  # shortcut: one picture in memory, fine for a few games.
 
     # -- state -----------------------------------------------------------
     def game(self, game_id):
@@ -881,6 +884,53 @@ class WebApp:
     async def index(self, request):
         return web.FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
+    # -- Discord Activity: the latest map-updates picture, nothing else ------
+    async def activity_page(self, request):
+        with open(os.path.join(STATIC_DIR, "activity.html")) as page:
+            html = page.read().replace("__CLIENT_ID__", str(config.data.get("discord_client_id", "")))
+        return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    async def _latest_map(self, channel_id):
+        """The newest picture the bot posted in this game's map-updates thread."""
+        cached = self._activity_maps.get(channel_id)
+        if cached and cached[0] > asyncio.get_running_loop().time():
+            return cached[1]
+        bot = self.mirror.bot if self.mirror else None
+        if bot is None or not channel_id.isdigit():
+            raise web.HTTPNotFound()
+        try:
+            channel = bot.get_channel(int(channel_id)) or await bot.fetch_channel(int(channel_id))
+        except discord.HTTPException:
+            raise web.HTTPNotFound()
+        game_id = runtime.game_id_of(channel)
+        guild = getattr(channel, "guild", None)
+        # Only a game's own map thread may be read: the page asks by a channel id.
+        if game_id is None or guild is None or config.guild_id not in (0, guild.id):
+            raise web.HTTPNotFound()
+        thread = discord.utils.get(guild.threads, name=f"{game_id}-bot-map-updates")
+        attachment = None
+        if thread is not None:
+            async for message in thread.history(limit=20):
+                if message.author == bot.user and message.attachments:
+                    attachment = message.attachments[0]
+                    break
+        if attachment is None:
+            raise web.HTTPNotFound(text="No map posted yet")
+        # shortcut: one Discord history read per channel every 5 s, push from showGame if it gets busy.
+        self._activity_maps[channel_id] = (asyncio.get_running_loop().time() + 5, attachment)
+        return attachment
+
+    async def activity_latest(self, request):
+        attachment = await self._latest_map(request.query.get("channel", ""))
+        return web.json_response({"id": str(attachment.id)}, headers={"Cache-Control": "no-store"})
+
+    async def activity_map(self, request):
+        attachment = await self._latest_map(request.query.get("channel", ""))
+        if self._activity_image[0] != attachment.id:
+            self._activity_image = (attachment.id, await attachment.read())
+        return web.Response(body=self._activity_image[1], content_type=attachment.content_type or "image/png",
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
     # -- wiring ----------------------------------------------------------
     def create_app(self):
         app = web.Application()
@@ -899,6 +949,10 @@ class WebApp:
         app.router.add_get("/api/games/{game_id}/{panel}.webp", self.api_panel)
         app.router.add_get("/api/games/{game_id}/market-layout", self.api_market_layout)
         app.router.add_get("/api/media/{message_id}/{name}", self.api_media)
+        app.router.add_get("/activity", self.activity_page)
+        app.router.add_get("/activity/", self.activity_page)
+        app.router.add_get("/activity/latest", self.activity_latest)
+        app.router.add_get("/activity/map", self.activity_map)
         app.router.add_static("/static", STATIC_DIR)
         app.router.add_static("/art", ART_DIR)
         return app
