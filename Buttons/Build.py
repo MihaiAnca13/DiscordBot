@@ -56,6 +56,9 @@ class BuildButtons:
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                          buttonID: str, player_helper: PlayerHelper):
         tiles = game.get_owned_tiles(player)
+        if player.get("gnatsBuild") and FactionData.has(player, "larval_hive"):
+            # Larval Hive: the Gnats Interceptor can only go where an Orbital stands
+            tiles = [t for t in tiles if f"{player['color']}-orb" in game.gamestate["board"][t]["player_ships"]]
         tiles.sort()
         view = View()
         nested_raid = "herRaidBuild" in buttonID

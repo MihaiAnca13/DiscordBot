@@ -492,6 +492,10 @@ class DrawHelper:
                 for resource in ["neutral", "neutraladv", "money", "moneyadv", "science", "scienceadv",
                                  "material", "materialadv", "orbital", "disc"]:
                     paste_resourcecube(tile, tile_image, resource, color, disc_center)
+            if tile.get("harvested"):  # Hive harvest marker, stays for the rest of the game
+                mark = self.use_image("images/resources/components/layouts/factionImages/hive_image.png")
+                mark = mark.resize((int(40 * mult), int(40 * mult)))
+                tile_image.paste(mark, (int(262 * mult), int(92 * mult)), mask=mark if mark.mode == "RGBA" else None)
             draw = ImageDraw.Draw(tile_image)
             for player in self.gamestate["players"].values():
                 for placement in player.get("harvester_placements", []):

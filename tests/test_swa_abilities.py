@@ -468,3 +468,14 @@ def test_interceptors_bombing_destroy_one_cube_each_even_after_rerolls(make_game
                                                False, game.get_player(1)))
     state = reload(game).gamestate["board"]["101"]
     assert state["owner"] == "red" and len(PopulationButtons.findFullPopulation(reload(game), "101")) == 2
+
+
+def test_the_extra_gnats_build_offers_only_sectors_with_an_orbital(make_game, run):
+    game = make_game({"players": {"1": _swarm(materials=10, nano_tech=["orb"])}, "player_count": 2,
+                      "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0, "player_ships": ["blue-orb"]},
+                                "102": {"owner": "blue", "sector": 102, "disctile": 0, "player_ships": ["blue-int"]}}})
+    channel = FakeChannel()
+    run(TurnButtons.gnatsAction(game.get_player(1), game, FakeInteraction(channel), "gnatsAction_build",
+                                player_helper(game, "blue")))
+    tiles = [cid for cid in buttons(channel) if "_buildIn_" in cid]
+    assert tiles == ["FCIDblue_buildIn_101"]

@@ -261,3 +261,15 @@ def test_a_starbase_leaves_the_rest_of_a_standard_build_action(start_game, press
     assert any(label.startswith("Starbase") for label in labels)  # a second unit is still offered
     press(channel, 1, f"FCIDblue_finishSpendForBuild_blue-sb_{home}_17_%d_%d" % (p["science"], p["money"]))
     assert reload(game).get_player(1)["buildsThisAction"] == 1  # one activation left for another system
+
+
+def test_a_harvested_sector_is_neither_offered_nor_harvested_again(start_game, press):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    score = reload(game).get_player(1)["harvestScore"]
+    press(channel, 1, "hiveHarvest")
+    assert "FCIDblue_hiveHarvestSector_201" not in buttons(channel)
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")  # a stale button from an older message
+    assert reload(game).get_player(1)["harvestScore"] == score
