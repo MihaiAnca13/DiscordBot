@@ -805,7 +805,7 @@ class Combat:
         return hittableShips
 
     @staticmethod
-    async def sendCombatReports(channel, reports):
+    async def sendCombatReports(channel, reports, game=None):
         text = "\n".join(reports)
         while text:
             split_at = text.rfind("\n", 0, 2001) if len(text) > 2000 else len(text)
@@ -817,6 +817,8 @@ class Combat:
                 logging.getLogger(__name__).exception("Failed to send combat report")
             text = text[split_at:].lstrip("\n")
         reports.clear()
+        if game:
+            await HiveButtons.offerLocks(game, channel)  # a Queen death prompt follows its destruction message
 
     @staticmethod
     async def offerHitPrompt(game: GamestateHelper, interaction: discord.Interaction, pos: str,
@@ -828,7 +830,7 @@ class Combat:
         targets = [target for ship in hittableShips for target in game.damage_targets(pos, ship)]
         if len(targets) > 1:
             if reports is not None:
-                await Combat.sendCombatReports(interaction.channel, reports)
+                await Combat.sendCombatReports(interaction.channel, reports, game)
             damage = int(str(dieDam).rstrip("!"))
             bypass = str(dieDam).endswith("!")
             applied = {damage if bypass else Carapace.incoming_damage(
@@ -1303,7 +1305,7 @@ class Combat:
                                                              pos, totalDamage):
             buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_1_{damage}"
             await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=deferEnd, reports=reports)
-        await Combat.sendCombatReports(interaction.channel, reports)
+        await Combat.sendCombatReports(interaction.channel, reports, game)
 
     @staticmethod
     async def resolvePendingRiftBackfire(game: GamestateHelper, colorOrAI, interaction: discord.Interaction,
@@ -1385,7 +1387,7 @@ class Combat:
                         reports.append(message)
                     nineLives = Combat.nine_lives_target(game, pos, colorOrAI, hittableShips)
                     if nineLives and oldNumPeeps == len(Combat.findPlayersInTile(game, pos)):
-                        await Combat.sendCombatReports(interaction.channel, reports)
+                        await Combat.sendCombatReports(interaction.channel, reports, game)
                         await Combat.offerNineLives(game, interaction, pos, nineLives, {
                             "roller": colorOrAI, "computer": shipModel.computer, "speed": speed,
                             "dieNum": dieNum, "hits": [dieDam], "dieColor": die[2],
@@ -1396,7 +1398,7 @@ class Combat:
                         update = True
                         buttonID = f"assignHitTo_{pos}_{colorOrAI}_{target}_{dieNum}_{dieDam}"
                         await Combat.assignHitTo(game, buttonID, interaction, False, reports=reports)
-        await Combat.sendCombatReports(interaction.channel, reports)
+        await Combat.sendCombatReports(interaction.channel, reports, game)
         hitsToAssign = 0
         if "unresolvedHits" in game.gamestate["board"][pos]:
             hitsToAssign = game.gamestate["board"][pos]["unresolvedHits"]
@@ -1814,7 +1816,7 @@ class Combat:
                                                                 dieNum, dieDam, counter=counter,
                                                                 deferEnd=salvo_defer, reports=reports)
                                 deferredEnd = deferredEnd or salvo_defer
-                    await Combat.sendCombatReports(interaction.channel, reports)
+                    await Combat.sendCombatReports(interaction.channel, reports, game)
                     if shipRiftBackfire > 0:
                         await Combat.applyRiftBackfire(game, colorOrAI, interaction, pos, shipRiftBackfire,
                                                        deferEnd=True)
@@ -3765,7 +3767,6 @@ class Combat:
                 if gained:
                     owner = game.getPlayerObjectFromColor(shipOwner)
                     msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "
-                await HiveButtons.offerLocks(game, interaction.channel)
                 if colorOrAI != "ai":
                     msg += (f"{interaction.user.name} destroyed the"
                             f" {Combat.translateShipAbrToName(shipType)}{suffix}"
@@ -3774,13 +3775,13 @@ class Combat:
                     msg += (f"The AI destroyed the {Combat.translateShipAbrToName(shipType)}{suffix}"
                             " due to the damage exceeding the ships hull.")
         if reports is None:
-            await Combat.sendCombatReports(interaction.channel, [msg])
+            await Combat.sendCombatReports(interaction.channel, [msg], game)
         else:
             reports.append(msg)
         if shipModel.hull < damage and not deferEnd:
             if reports is not None and (oldLength != len(Combat.findPlayersInTile(game, pos))
                                         or len(Combat.findSidesInTile(game, pos)) < 2):
-                await Combat.sendCombatReports(interaction.channel, reports)
+                await Combat.sendCombatReports(interaction.channel, reports, game)
             await Combat.checkCombatEnd(game, interaction, pos, oldLength)
         if button:
             await interaction.message.delete()
