@@ -3736,7 +3736,8 @@ class Combat:
             else:
                 msg = (f"The AI dealt {damage_value} damage to a {Combat.translateShipAbrToName(shipType)}{suffix}"
                        f" with a die that rolled a {str(dieNum)}. ")
-            msg += f"The damaged ship has {shipModel.hull - damage + 1}/{shipModel.hull + 1} hp left. "
+            if shipModel.hull >= damage:
+                msg += f"The damaged ship has {shipModel.hull - damage + 1}/{shipModel.hull + 1} hp left. "
             oldLength = len(Combat.findPlayersInTile(game, pos))
             if button:
                 # Count this hit before checkCombatEnd looks for hits still pending.
