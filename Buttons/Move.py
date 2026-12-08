@@ -7,7 +7,7 @@ from Buttons.DiscoveryTile import DiscoveryTileButtons
 from Buttons.Explore import ExploreButtons
 from Buttons.Influence import InfluenceButtons
 from Buttons.Upgrade import UpgradeButtons
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
@@ -57,7 +57,7 @@ class MoveButtons:
                           ship_filter: str, nested: bool, phase: str):
         view = View()
         shipTypes = ["interceptor", "cruiser", "dreadnought"]
-        if FactionData.has(player, "harvester"):
+        if FactionData.mobile_starbase(player):
             shipTypes.append("starbase")
         if ship_filter == "sb":
             shipTypes = ["starbase"]
@@ -188,7 +188,7 @@ class MoveButtons:
     def getListOfUnpinnedShipTiles(game: GamestateHelper, player, ship_filter="all"):
         tile_map = game.gamestate["board"]
         ship_types = ("int", "cru", "drd")
-        if FactionData.has(player, "harvester"):
+        if FactionData.mobile_starbase(player):
             ship_types += ("sb",)
         if ship_filter == "sb":
             ship_types = ("sb",)
@@ -537,6 +537,9 @@ class MoveButtons:
             game.update_player(player_helper)
         player_helper.specifyDetailsOfAction(f"Moved a {shipType} from {originT} to {destination}.")
         game.update_player(player_helper)
+        if moveCount == 0:  # a Symbiote teleport rides on a move that was already paid for
+            await interaction.message.delete()
+            return
         if nested:
             phase = buttonID.rsplit("_", 1)[1]
             from Buttons.Build import BuildButtons
@@ -565,6 +568,25 @@ class MoveButtons:
         await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount, queue_remaining,
                                                originT, shipType, queue_suffix, game.get_tile_label(destination),
                                                destination)
+        await MoveButtons.offerSymbiotes(game, player, interaction, originT, shipType, destination)
+
+    @staticmethod
+    async def offerSymbiotes(game: GamestateHelper, player, interaction: discord.Interaction, origin: str,
+                             shipType: str, destination: str):
+        """The Hive: a smaller unpinned ship may be teleported along (a moveTo that spends no activation)."""
+        if not FactionData.has(player, "symbiotes"):
+            return
+        view = View()
+        moved_rank = Hive.SHIP_RANK[game.getShipShortName(shipType)]
+        for short, name in (("int", "interceptor"), ("cru", "cruiser"), ("drd", "dreadnought")):
+            if Hive.SHIP_RANK[short] < moved_rank and MoveButtons.getMovableShipsOfType(game, player, origin, name):
+                view.add_item(Button(label=f"Teleport a {name}", style=discord.ButtonStyle.green,
+                                     emoji=Emoji.getEmojiByName(player["color"] + short),
+                                     custom_id=f"FCID{player['color']}_moveTo_{origin}_{name}_{destination}_0_q0"))
+        if view.children:
+            await interaction.channel.send(f"{player['player_name']}, Symbiotes: you may teleport one smaller"
+                                           f" ship from {game.get_tile_label(origin)} to"
+                                           f" {game.get_tile_label(destination)} for free.", view=view)
 
     @staticmethod
     async def sendMoveContinuation(game: GamestateHelper, player, interaction: discord.Interaction, moveCount: int,

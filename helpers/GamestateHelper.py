@@ -6,7 +6,7 @@ import time
 import discord
 import config
 import shutil
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.PlayerHelper import PlayerHelper
@@ -494,11 +494,15 @@ class GamestateHelper:
                     ship.split("-")[1].replace("adv", ""), 0)
                 player["materials"] += gained
 
+        kind = ship.split("-")[1]
+        if kind == "sb" and FactionData.has(self.getPlayerObjectFromColor(owner), "queen"):
+            kind = "queen"  # worth 3 Battle Rep tiles
+            Hive.queen_destroyed(self, owner, destroyer)
         if destroyer != "ai" and destroyer not in ship:
             key = "ships_destroyed_by_" + destroyer
             if key not in self.gamestate["board"][position]:
                 self.gamestate["board"][position][key] = []
-            self.gamestate["board"][position][key].append(ship.split("-")[1])
+            self.gamestate["board"][position][key].append(kind)
         self.update()
         return gained
 
@@ -548,7 +552,7 @@ class GamestateHelper:
                     count += 1
                 if ship == "cru" or "grd" in ship:
                     count += 2
-                if ship == "drd" or "gcds" in ship:
+                if ship in ("drd", "queen") or "gcds" in ship:
                     count += 3
             del self.gamestate["board"][position][key]
         self.update()
@@ -707,6 +711,10 @@ class GamestateHelper:
         else:
             msg += "\nYou cannot place more money cubes because they have all been placed."
         msg += f"\nYou have {player['colony_ships']}/{player['base_colony_ships']} colony ships ready at this time."
+        if "harvest_colony_ships" in player:
+            msg += (f"\nHarvest-only colony ships: {player['harvest_colony_ships']}"
+                    f"/{player['base_harvest_colony_ships']}. Harvest score: {player.get('harvestScore', 0)}/"
+                    f"{Hive.MAX_HARVEST_SCORE}.")
         if FactionData.has(player, "deep_space_explorers"):
             reserve = player.get("deep_space_sectors", [])
             msg += f"\nDeep Space reserve: {len(reserve)} hidden S3 sectors"
@@ -867,9 +875,13 @@ class GamestateHelper:
 
     def refresh_colony_ships(self, playerID, count):
         # "base_colony_ships"
-        minNum = min(self.gamestate["players"][playerID]["colony_ships"] + count,
-                     self.gamestate["players"][playerID]["base_colony_ships"])
-        self.gamestate["players"][playerID]["colony_ships"] = minNum
+        player = self.gamestate["players"][playerID]
+        minNum = min(player["colony_ships"] + count, player["base_colony_ships"])
+        count -= minNum - player["colony_ships"]
+        player["colony_ships"] = minNum
+        if count > 0 and "harvest_colony_ships" in player:
+            player["harvest_colony_ships"] = min(player["harvest_colony_ships"] + count,
+                                                 player["base_harvest_colony_ships"])
         self.update()
         return minNum
 
@@ -910,6 +922,10 @@ class GamestateHelper:
                     if num > 0:
                         self.gamestate["board"][position][i][val] = num - 1
                         found = True
+                        harvested = self.gamestate["board"][position].get("harvestTypes", {}).pop(
+                            f"{i[:-4]}{val + 1}", None)
+                        if harvested:
+                            i = f"{harvested}_pop"
                         break
             else:
                 found = True

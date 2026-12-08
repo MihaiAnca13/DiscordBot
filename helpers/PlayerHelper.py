@@ -302,6 +302,8 @@ class PlayerHelper:
         self.adjust_materials(self.materials_income())
         self.adjust_science(self.science_income())
         self.stats["colony_ships"] = self.stats["base_colony_ships"]
+        if "harvest_colony_ships" in self.stats:
+            self.stats["harvest_colony_ships"] = self.stats["base_harvest_colony_ships"]
         self.stats["passed"] = False
         self.stats["perma_passed"] = False
         self.stats["activatedPulsars"] = []

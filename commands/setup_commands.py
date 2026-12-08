@@ -77,7 +77,8 @@ class SetupCommands(commands.GroupCog, name="setup"):
                       app_commands.Choice(name="Legion of Midas", value="mid"),
                       app_commands.Choice(name="The Horde", value="hor"),
                       app_commands.Choice(name="Vorlons", value="vor"),
-                      app_commands.Choice(name="Hegemony of the Highest Cushion", value="heg")]
+                      app_commands.Choice(name="Hegemony of the Highest Cushion", value="heg"),
+                      app_commands.Choice(name="The Hive", value="hiv")]
     
     @app_commands.choices(ai_ship_type=ai_choices2)
     @app_commands.choices(ai_ship=ai_ship_choices)
