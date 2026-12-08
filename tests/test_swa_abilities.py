@@ -391,3 +391,9 @@ def test_gnats_extra_build_hides_orbitals_and_refuses_non_interceptors(make_game
     interaction = FakeInteraction()
     run(BuildButtons.buildShip(game, game.get_player(1), interaction, "buildShip_none_0_101_Orbital"))
     assert "Interceptor" in interaction.message.edited["content"]
+
+
+def test_no_unit_buttons_once_the_build_limit_is_reached(make_game):
+    game = _build_game(make_game, ["blue-orb"])
+    assert _build_options(game, "blue-int") == ["Interceptor", "Cruiser", "Dreadnought"]
+    assert _build_options(game, "blue-int;blue-int") == []
