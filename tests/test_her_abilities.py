@@ -407,3 +407,11 @@ def test_a_normal_move_clears_the_pulsar_flag(start_game, press):
     press(channel, 1, "FCIDblue_startMove")
 
     assert "FCIDblue_herRaidBuild_1" in buttons(channel)
+
+
+def test_choose_different_ship_keeps_the_restart_turn_button(start_game, press):
+    game, channel = setup_game(start_game)
+    press(channel, 1, "FCIDblue_startUpgrade")
+    inter = press(channel, 1, next(cid for cid in buttons(channel) if cid.startswith("FCIDblue_upgradeShip_")))
+    press_edited(press, channel, inter, "FCIDblue_chooseDifferentShip_")
+    assert "FCIDblue_restartTurn" in buttons(channel)
