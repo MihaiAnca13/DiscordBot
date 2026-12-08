@@ -201,7 +201,7 @@ class BuildButtons:
 
         if "stb" not in player["military_tech"] or not player.get("starbase_parts") or Hive.has_queen(player):
             ships.remove("Starbase")  # the Hive have no Starbases; the Queen comes from "Queen (convert)"
-        converting = f"{player['color']}-sb" in build.split(";")
+        converting = Hive.has_queen(player) and f"{player['color']}-sb" in build.split(";")
         if "orb" not in player["nano_tech"] or "orb" in build:
             ships.remove("Orbital")
         if "mon" not in player["nano_tech"] or "mon" in build:
@@ -427,7 +427,7 @@ class BuildButtons:
         player_helper.stats["buildsThisAction"] = player_helper.stats.get("buildsThisAction", 0) + len(build)
         if classes:
             player_helper.stats["armadaBuiltClasses"] = classes
-        if queen in build:  # converting a ship into the Queen takes a full Build action
+        if Hive.has_queen(player) and queen in build:  # converting a ship into the Queen takes a full Build action
             player_helper.stats["buildsThisAction"] = max(FactionData.action_apt(player, "build"),
                                                            player_helper.stats["buildsThisAction"])
         game.update_player(player_helper)

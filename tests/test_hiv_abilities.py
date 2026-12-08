@@ -245,3 +245,19 @@ def test_a_standard_faction_still_builds_a_starbase(start_game, press):
     state = reload(game)
     assert "blue-sb" in state.gamestate["board"][home]["player_ships"]
     assert state.get_player(1)["materials"] == 16
+
+
+def test_a_starbase_leaves_the_rest_of_a_standard_build_action(start_game, press):
+    from discord.ui import View
+    from Buttons.Build import BuildButtons
+    game, channel = start_game(factions=["hyd", "hiv"])
+    p = game.gamestate["players"]["1"]
+    p["materials"], p["military_tech"] = 20, p["military_tech"] + ["stb"]
+    p["ship_stock"][3] = 4
+    home = p["owned_tiles"][0]
+    game.update()
+    labels = [b.label for b in BuildButtons.buildBuildButtonsView(
+        None, "blue-sb", 3, home, View(), game.get_player(1), game).children]
+    assert any(label.startswith("Starbase") for label in labels)  # a second unit is still offered
+    press(channel, 1, f"FCIDblue_finishSpendForBuild_blue-sb_{home}_17_%d_%d" % (p["science"], p["money"]))
+    assert reload(game).get_player(1)["buildsThisAction"] == 1  # one activation left for another system
