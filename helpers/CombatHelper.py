@@ -3570,11 +3570,9 @@ class Combat:
     def spillExcessDamage(game: GamestateHelper, pos: str, ship: str, hull: int, excess: int, killer: str):
         """Kill Em All: damage beyond what destroyed a Swarm ship lands on the most damaged other ship of its class."""
         text = ""
-        while excess > 0:
+        while excess > 0 and ship in game.gamestate["board"][pos]["player_ships"]:
             slots = ship_damage_slots(game.gamestate["board"][pos], ship)
             living = [index for index, value in enumerate(slots) if value is not None]
-            if not living:
-                break
             target = f"{ship}:{max(living, key=lambda index: slots[index])}"
             total = game.add_damage(target, pos, excess)
             if total <= hull:
