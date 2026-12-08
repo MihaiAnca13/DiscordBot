@@ -529,6 +529,7 @@ class MoveButtons:
             player_helper2.permanentlyPassTurn(False)
             game.update_player(player_helper2)
             await interaction.channel.send(p2["player_name"] + f" another player has entered an airspace you occupy")
+        lost = False  # destroyed by a black hole
         if "bh" in game.gamestate["board"][destination].get("type", ""):
             bhtype = game.gamestate["board"][destination]["type"]
             random_number = random.randint(1, 6)
@@ -572,6 +573,9 @@ class MoveButtons:
                     game.update_player(player_helper)
             if destroyed:
                 game.destroy_ship(moved, destination, "blackhole")
+                lost = True
+                from Buttons.Hive import HiveButtons
+                await HiveButtons.offerLocks(game, interaction.channel)
             else:
                 game.remove_units([moved], destination)
             await interaction.channel.send(msg)
@@ -596,7 +600,7 @@ class MoveButtons:
             game.update_player(player_helper)
         player_helper.specifyDetailsOfAction(f"Moved a {shipType} from {originT} to {destination}.")
         game.update_player(player_helper)
-        if moveCount == 0:  # a Symbiote teleport rides on a move that was already paid for
+        if moveCount == 0 and FactionData.has(player, "symbiotes"):  # a Symbiote teleport rides on a move that was already paid for
             await interaction.message.delete()
             return
         if nested:
@@ -627,7 +631,8 @@ class MoveButtons:
         await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount, queue_remaining,
                                                originT, shipType, queue_suffix, game.get_tile_label(destination),
                                                destination)
-        await MoveButtons.offerSymbiotes(game, player, interaction, originT, shipType, destination)
+        if not lost:
+            await MoveButtons.offerSymbiotes(game, player, interaction, originT, shipType, destination)
 
     @staticmethod
     async def offerSymbiotes(game: GamestateHelper, player, interaction: discord.Interaction, origin: str,

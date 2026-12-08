@@ -74,8 +74,8 @@ def test_ships_are_only_offered_where_an_orbital_already_stands(make_game):
     assert _build_options(_build_game(make_game, [])) == ["Orbital"]
     with_orbital = _build_game(make_game, ["blue-orb"])
     assert _build_options(with_orbital) == ["Interceptor", "Cruiser", "Dreadnought"]
-    # an Orbital in the same batch is not there yet: the ships wait for the next Build
-    assert _build_options(_build_game(make_game, []), "blue-orb") == []
+    # an Orbital in the same Build action counts
+    assert _build_options(_build_game(make_game, []), "blue-orb") == ["Interceptor", "Cruiser", "Dreadnought"]
 
 
 def test_a_stale_ship_button_and_a_forged_spend_are_refused_without_an_orbital(make_game, run):
@@ -383,3 +383,11 @@ def test_the_extra_move_is_an_interceptor_only_free_move(make_game, run):
     ship_channel = FakeChannel()
     run(MoveButtons.moveFrom(game, reload(game).get_player(1), FakeInteraction(ship_channel), "moveFrom_101_8_int"))
     assert [cid.split("_")[3] for cid in buttons(ship_channel) if "moveThisShip" in cid] == ["interceptor"]
+
+
+def test_gnats_extra_build_hides_orbitals_and_refuses_non_interceptors(make_game, run):
+    game = _build_game(make_game, ["blue-orb"], gnatsBuild=True)
+    assert _build_options(game) == ["Interceptor"]
+    interaction = FakeInteraction()
+    run(BuildButtons.buildShip(game, game.get_player(1), interaction, "buildShip_none_0_101_Orbital"))
+    assert "Interceptor" in interaction.message.edited["content"]

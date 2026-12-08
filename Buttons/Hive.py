@@ -197,6 +197,10 @@ class HiveButtons:
 
     @staticmethod
     async def finishHarvest(game: GamestateHelper, player, interaction: discord.Interaction):
+        if player.get("hiveUnlockPending") and Hive.locked_slots(player):
+            await interaction.followup.send("Pick the Queen slot to unlock before you finish harvesting.",
+                                            ephemeral=True)
+            return
         player.pop("hiveHarvest", None)
         player.pop("hiveUnlockPending", None)
         player.pop("hiveUpgradeAvailable", None)

@@ -171,3 +171,14 @@ def test_hive_is_drafted_in_pink_in_a_community_game(games_dir, run):
     channel = FakeChannel("aeb1-actions")
     run(DraftButtons.generalSetup(FakeInteraction(channel, role_names=["aeb1"]), game, [1, 2], ["hiv", "eri"]))
     assert reload(game).get_player(1)["color"] == "pink"
+
+
+def test_done_harvesting_is_refused_while_an_unlock_is_pending(start_game, run):
+    from Buttons.Hive import HiveButtons
+    game, channel = hive_game(start_game)
+    player = game.get_player(1)
+    player["hiveUnlockPending"] = 1
+    game.update()
+    interaction = FakeInteraction(channel)
+    run(HiveButtons.finishHarvest(game, player, interaction))
+    assert reload(game).get_player(1)["hiveUnlockPending"] == 1

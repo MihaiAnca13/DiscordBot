@@ -35,13 +35,15 @@ class BuildButtons:
         return (list(player.get("armadaBuiltClasses", [])) + [c for c in built if c in SHIP_CLASSES])[:3]
 
     @staticmethod
-    def hiveBlocks(game, player, loc, ships):
+    def hiveBlocks(game, player, loc, ships, pending=()):
         """Larval Hive: ships go only where an orbital already stands. Gnats: the extra activation is an Interceptor."""
         classes = [ship.split("-")[1] if "-" in ship else ship for ship in ships if ship]
+        if player.get("gnatsBuild") and any(ship != "int" for ship in classes):
+            return True  # the extra Gnats build is an Interceptor, never an Orbital or Monolith
         classes = [ship for ship in classes if ship in SHIP_CLASSES]
-        no_orbital = f"{player['color']}-orb" not in game.gamestate["board"][loc]["player_ships"]
-        return bool(classes) and ((FactionData.has(player, "larval_hive") and no_orbital)
-                                  or (player.get("gnatsBuild") and any(ship != "int" for ship in classes)))
+        no_orbital = (f"{player['color']}-orb" not in game.gamestate["board"][loc]["player_ships"]
+                      and not any(item.split("-")[-1] == "orb" for item in pending if item))  # same-action Orbital counts
+        return bool(classes) and FactionData.has(player, "larval_hive") and no_orbital
 
     @staticmethod
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
@@ -141,7 +143,7 @@ class BuildButtons:
                                                     f"{build} for {cost} materials."))
             return
         short = GamestateHelper.getShipShortName(ship)
-        if BuildButtons.hiveBlocks(game, player, loc, [short]):
+        if BuildButtons.hiveBlocks(game, player, loc, [short], build):
             await interaction.message.edit(content="You cannot build that ship here: ships need an Orbital in"
                                                    " the sector (Larval Hive), and the extra Gnats build is an"
                                                    " Interceptor.")
@@ -218,7 +220,8 @@ class BuildButtons:
             used = []
         for counter, ship in enumerate(ships):
             ship_short = game.getShipShortName(ship)
-            if ship_short in used or BuildButtons.hiveBlocks(game, player, build_loc, [ship_short]):
+            if ship_short in used or BuildButtons.hiveBlocks(game, player, build_loc, [ship_short],
+                                                                           build.replace("none", "").split(";")):
                 continue
             remaining = 10
             if counter < len(player["ship_stock"]) and "Orb" not in ship and "Mon" not in ship:
@@ -374,7 +377,7 @@ class BuildButtons:
         money = int(buttonID.split("_")[5])
         suffix = BuildButtons.raidSuffix(buttonID)
         moveCount = int(suffix.rsplit("_", 1)[1]) if suffix else 0
-        if BuildButtons.hiveBlocks(game, player, loc, build):
+        if BuildButtons.hiveBlocks(game, player, loc, build, build):
             await interaction.channel.send("Larval Hive: ships can only be built in a sector with an Orbital"
                                            " (the extra Gnats build is an Interceptor). Nothing was built.")
             return

@@ -1089,6 +1089,8 @@ class GamestateHelper:
                         units = self.gamestate["board"][position]["player_ships"][:]
                         for unit in units:
                             self.destroy_ship(unit, position, "supernova")
+                        from Buttons.Hive import HiveButtons
+                        await HiveButtons.offerLocks(self, interaction.channel)
                         del self.gamestate["board"][position]
                         self.add_tile(position, 0, "supernovaExploded")
                     else:

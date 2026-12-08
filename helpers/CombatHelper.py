@@ -3578,6 +3578,7 @@ class Combat:
     def spillExcessDamage(game: GamestateHelper, pos: str, ship: str, hull: int, excess: int, killer: str):
         """Kill Em All: damage beyond what destroyed a Swarm ship lands on the most damaged other ship of its class."""
         text = ""
+        gained = 0
         while excess > 0 and ship in game.gamestate["board"][pos]["player_ships"]:
             slots = ship_damage_slots(game.gamestate["board"][pos], ship)
             living = [index for index, value in enumerate(slots) if value is not None]
@@ -3587,8 +3588,11 @@ class Combat:
                 text += f" Kill Em All: the excess {excess} damage hit another ship of the same class."
                 break
             excess = total - hull - 1
-            game.destroy_ship(target, pos, killer)
+            gained += game.destroy_ship(target, pos, killer)
             text += " Kill Em All: the excess damage destroyed another ship of the same class."
+        if gained:
+            owner = game.getPlayerObjectFromColor(ship.split("-")[0])
+            text += f" Call To Arms: {owner['player_name']} gained {gained} materials."
         return text
 
     @staticmethod
@@ -3645,7 +3649,10 @@ class Combat:
             if not others:
                 await interaction.channel.send("No other Interceptor remains to sacrifice; the hit stands.")
             else:
-                game.destroy_ship(f"{ship}:{max(others, key=lambda index: slots[index])}", pos, owner)
+                gained = game.destroy_ship(f"{ship}:{max(others, key=lambda index: slots[index])}", pos, owner)
+                if gained:
+                    await interaction.channel.send(f"Call To Arms: {game.getPlayerObjectFromColor(owner)['player_name']}"
+                                                   f" gained {gained} materials.")
                 dealt = parts[5].rstrip("!")
                 parts[5] = str(max(0, int(dealt) - 1)) + ("!" if parts[5].endswith("!") else "")
                 await interaction.channel.send("An Interceptor was sacrificed: the hit does 1 less damage.")

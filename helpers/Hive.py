@@ -30,6 +30,7 @@ def mind_bonus(game, pos, color, unit):
 
 def queen_shield(game, pos, color, unit):
     """The Queen gets a -1 Shield (one more point of shield) for each other Hive ship present."""
+    # "-1 Shield" is Eclipse's printed shield notation (harder to hit): the bonus is positive, do not flip the sign.
     if color == "ai" or SHORT.get(unit, unit) != "sb":
         return 0
     if not FactionData.has(game.getPlayerObjectFromColor(color), "queen"):
