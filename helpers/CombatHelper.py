@@ -1642,9 +1642,16 @@ class Combat:
                         # A Rift miss can still backfire or be rerolled by Lyra.
                         for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total])
-                if (speed == 1000 and shipModel.ship_type == "interceptor" and len(dieNums) > ship[2]
+                if (speed == 1000 and shipModel.ship_type == "interceptor"
+                        and sum(1 for die in dieNums if die[1] > 0) > ship[2]
                         and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "gnats")):
-                    del dieNums[ship[2]:]  # Gnats: each Interceptor destroys at most one planet
+                    # Gnats: each Interceptor destroys at most one planet; misses (and Rift misses) don't count.
+                    # killPop enforces the same cap for rerolls.
+                    kept = 0
+                    for die in dieNums[:]:
+                        kept += die[1] > 0
+                        if die[1] > 0 and kept > ship[2]:
+                            dieNums.remove(die)
                     msg += "Gnats: each Interceptor can destroy only one planet, so the extra hits are lost.\n"
                 if computerVal > 0:
                     msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal, shipModel)
@@ -2460,6 +2467,15 @@ class Combat:
         await interaction.message.edit(view=None)
 
     @staticmethod
+    def gnats_cube_cap(game: GamestateHelper, pos: str, color: str):
+        """Gnats: a bombing made only of Swarm Interceptors destroys at most one cube per Interceptor."""
+        if color == "ai" or not FactionData.has(game.getPlayerObjectFromColor(color), "gnats"):
+            return None
+        fleet = [ship.split("-")[1] for ship in game.gamestate["board"][pos]["player_ships"]
+                 if ship.startswith(color + "-") and "orb" not in ship and "mon" not in ship]
+        return len(fleet) if fleet and set(fleet) == {"int"} else None
+
+    @staticmethod
     async def killPop(game: GamestateHelper, buttonID: str, interaction: discord.Interaction, player):
         pos = buttonID.split("_")[1]
         cube = buttonID.split("_")[2]
@@ -2468,6 +2484,16 @@ class Combat:
         advanced = ""
         if "adv" in cube:
             advanced = "advanced "
+        cap = Combat.gnats_cube_cap(game, pos, player["color"])
+        if cap is not None:
+            kills = tile.get("gnatsPopKills", [0, 0])
+            kills = kills[1] if kills[0] == game.gamestate["roundNum"] else 0
+            if kills >= cap:
+                await interaction.channel.send(f"{player['player_name']}, Gnats: each Interceptor can destroy only"
+                                               " one planet, so this hit destroys nothing.")
+                await interaction.message.delete()
+                return
+            tile["gnatsPopKills"] = [game.gamestate["roundNum"], kills + 1]
         msg = f"{player['username']} hit {advanced + cube.replace('adv', '')} population."
         await interaction.channel.send(msg)
         had_population = any(count > 0 for count in tile[f"{cube}_pop"])
@@ -3587,14 +3613,14 @@ class Combat:
             target = f"{ship}:{max(living, key=lambda index: slots[index])}"
             total = game.add_damage(target, pos, excess)
             if total <= hull:
-                text += f" Kill Em All: the excess {excess} damage hit another ship of the same class."
+                text += f"\nKill Em All: the excess {excess} damage hit another ship of the same class."
                 break
             excess = total - hull - 1
             gained += game.destroy_ship(target, pos, killer)
-            text += " Kill Em All: the excess damage destroyed another ship of the same class."
+            text += "\nKill Em All: the excess damage destroyed another ship of the same class."
         if gained:
             owner = game.getPlayerObjectFromColor(ship.split("-")[0])
-            text += f" Call To Arms: {owner['player_name']} gained {gained} materials."
+            text += f"\nCall To Arms: {owner['player_name']} gained {gained} materials."
         return text
 
     @staticmethod
@@ -3624,8 +3650,9 @@ class Combat:
         view.add_item(Button(label="Take the hit", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{owner}_gnatsSacrifice_{pos}_no_{token}"))
         player = game.getPlayerObjectFromColor(owner)
+        hit_ship = Combat.translateShipAbrToName(buttonID.split("_")[3].split(":")[0]).capitalize()
         await interaction.channel.send(f"{player['player_name']}, Gnats: sacrifice an Interceptor to reduce the"
-                                       f" damage of this hit on {buttonID.split('_')[3].split(':')[0]} by 1?",
+                                       f" damage of this hit on your {hit_ship} by 1?",
                                        view=view)
 
     @staticmethod
@@ -3657,7 +3684,8 @@ class Combat:
                                                    f" gained {gained} materials.")
                 dealt = parts[5].rstrip("!")
                 parts[5] = str(max(0, int(dealt) - 1)) + ("!" if parts[5].endswith("!") else "")
-                await interaction.channel.send("An Interceptor was sacrificed: the hit does 1 less damage.")
+                await interaction.channel.send(f"{game.getPlayerObjectFromColor(owner)['player_name']}: an Interceptor"
+                                               " was sacrificed, the hit does 1 less damage.")
         tile["gnatsDecided"] = True
         game.update()
         await Combat.assignHitTo(game, "_".join(parts), interaction, True)
@@ -3768,7 +3796,7 @@ class Combat:
                     owner = game.getPlayerObjectFromColor(shipOwner)
                     msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "
                 if colorOrAI != "ai":
-                    msg += (f"{interaction.user.name} destroyed the"
+                    msg += (f"\n{interaction.user.mention} destroyed the"
                             f" {Combat.translateShipAbrToName(shipType)}{suffix}"
                             " due to the damage exceeding the ships hull.")
                 else:

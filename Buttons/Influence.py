@@ -355,6 +355,19 @@ class InfluenceButtons:
             return
         p1 = game.getPlayerObjectFromColor(owner)
         graveYard = buttonID.split("_")[2] == "graveYard"
+        cap = None
+        if graveYard and player is not None:
+            from helpers.CombatHelper import Combat  # imported here: CombatHelper imports this module
+            cap = Combat.gnats_cube_cap(game, tileLoc, player["color"])
+        if cap is not None and len(PopulationButtons.findFullPopulation(game, tileLoc)) > cap:
+            # Gnats: each Interceptor destroys one planet, so only some cubes die and the sector stays held.
+            for pop in PopulationButtons.findFullPopulation(game, tileLoc)[:cap]:
+                game.remove_pop([f"{pop}_pop"], tileLoc, game.get_player_from_color(p1["color"]), True)
+            await interaction.channel.send(f"Gnats: each Interceptor destroys only one planet, so {cap} population"
+                                           f" cube{'s' if cap != 1 else ''} died and {p1['player_name']} keeps {tileLoc}.")
+            if delete:
+                await interaction.message.delete()
+            return
         soulCaptured = (graveYard and player is not None
                         and PlayerHelper.capture_wraith_soul(player, game.gamestate["board"][tileLoc], last_cube=False))
         game.remove_control(p1["color"], tileLoc)

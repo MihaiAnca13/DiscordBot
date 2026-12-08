@@ -633,6 +633,25 @@ class TurnButtons:
             await InfluenceButtons.startInfluence(game, player, interaction)
 
     @staticmethod
+    def gnatsBlocker(game: GamestateHelper, player, action: str):
+        """Why the extra Gnats Build or Move cannot be taken now, or None when it can."""
+        from Buttons.Move import MoveButtons
+        from helpers.ShipHelper import PlayerShip
+        if action == "move":
+            if not MoveButtons.getListOfUnpinnedShipTiles(game, player, "int"):
+                return "you have no Interceptor that can move"
+            return None
+        if player["ship_stock"][0] < 1:
+            return "you have no Interceptor left in your ship stock"
+        orbitals = [pos for pos in game.get_owned_tiles(player)
+                    if f"{player['color']}-orb" in game.gamestate["board"][pos]["player_ships"]]
+        if not orbitals:
+            return "you have no sector with an Orbital to build in"
+        if player["materials"] < PlayerShip(player, "int", orbitals[0]).cost:
+            return "you cannot afford an Interceptor"
+        return None
+
+    @staticmethod
     async def gnatsAction(player, game: GamestateHelper, interaction: discord.Interaction, customID: str,
                           player_helper: PlayerHelper):
         """Gnats: one extra Build or Move activation after a regular action, for an Interceptor only.
@@ -644,6 +663,10 @@ class TurnButtons:
         if (not FactionData.has(player, "gnats") or player.get("passed") or player.get("gnatsUsed")
                 or action not in ("build", "move")):
             await interaction.followup.send("The extra Gnats activation is not available.", ephemeral=True)
+            return
+        blocker = TurnButtons.gnatsBlocker(game, player, action)
+        if blocker:
+            await interaction.followup.send(f"No extra Gnats {action}: {blocker}.", ephemeral=True)
             return
         player_helper.stats["gnatsUsed"] = True
         player_helper.stats.pop("actionFinished", None)
@@ -737,6 +760,8 @@ class TurnButtons:
                              custom_id=f"FCID{player['color']}_endTurn"))
         if FactionData.has(player, "gnats") and not player.get("passed") and not player.get("gnatsUsed"):
             for action in ("Build", "Move"):
+                if TurnButtons.gnatsBlocker(game, player, action.lower()):
+                    continue
                 view.add_item(Button(label=f"Gnats: extra {action} (Interceptor)", style=discord.ButtonStyle.green,
                                      custom_id=f"FCID{player['color']}_gnatsAction_{action.lower()}"))
         if len(PopulationButtons.findEmptyPopulation(game, player)) > 0 and player["colony_ships"] > 0:

@@ -216,6 +216,8 @@ class PlayerHelper:
                 parts = player.get(key)
                 if parts is not None and len(parts) < slots:
                     parts.extend(["empty"] * (slots - len(parts)))
+                while parts is not None and len(parts) > slots and "empty" in parts:
+                    parts.remove("empty")  # a slot the board no longer prints (Swarm)
 
     def getAvailableShipParts(self):
         with open("data/parts.json", "r") as f:

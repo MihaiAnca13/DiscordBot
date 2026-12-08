@@ -4,6 +4,7 @@ from discord.ui import View
 
 from Buttons.Build import BuildButtons
 from Buttons.Explore import ExploreButtons
+from Buttons.Influence import InfluenceButtons
 from Buttons.Move import MoveButtons
 from Buttons.Population import PopulationButtons
 from Buttons.PreGame import PreGameButtons
@@ -222,7 +223,7 @@ def test_gnats_interceptor_upgrade_menu_has_no_hull_part(make_game, run):
 
     parts = offered("interceptor", "nud", 1)
     assert "nud" in parts and "hul" not in parts and "imh" not in parts
-    parts = offered("cruiser", "nud", 5)
+    parts = offered("cruiser", "nud", 4)
     assert "hul" in parts and "imh" in parts
 
 
@@ -342,7 +343,9 @@ def test_a_sacrificed_hit_of_one_is_negated(make_game, run):
 # ---- Gnats: the extra Build or Move activation ----
 
 def test_finishing_a_regular_action_offers_the_extra_gnats_activation_once(make_game, run):
-    game = make_game({"players": {"1": _swarm()}, "board": {}, "player_count": 2})
+    game = make_game({"players": {"1": _swarm(materials=10, nano_tech=["orb"])}, "player_count": 2,
+                      "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0,
+                                        "player_ships": ["blue-orb", "blue-int"]}}})
     player = game.get_player(1)
     channel = FakeChannel()
     run(TurnButtons.finishAction(player, game, FakeInteraction(channel), player_helper(game, "blue")))
@@ -413,3 +416,55 @@ def test_no_roll_button_is_posted_while_a_gnats_sacrifice_is_pending(make_game, 
     interaction.channel.sent.clear()
     run(Combat.promptNextSpeed(game, "101", interaction.channel, False))
     assert interaction.channel.sent == []
+
+
+def test_the_extra_gnats_buttons_are_offered_only_when_usable(make_game, run):
+    game = make_game({"players": {"1": _swarm(materials=10)}, "player_count": 2,
+                      "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0, "player_ships": ["blue-cru"]}}})  # no orbital, no Interceptor to move
+    channel = FakeChannel()
+    run(TurnButtons.finishAction(game.get_player(1), game, FakeInteraction(channel), player_helper(game, "blue")))
+    assert not any("gnatsAction" in cid for cid in buttons(channel))
+    again = FakeInteraction()
+    run(TurnButtons.gnatsAction(game.get_player(1), game, again, "gnatsAction_move", player_helper(game, "blue")))
+    assert any("no Interceptor that can move" in str(content) for content, _ in again.followup.sent)
+    assert not reload(game).get_player(1).get("gnatsUsed")
+
+
+def test_a_sacrifice_names_the_player_and_the_ship_type_and_is_no_kill_for_the_enemy(make_game, run):
+    game = _fight(make_game, ["blue-cru", "blue-int", "red-cru"])
+    channel = FakeChannel("aeb1-actions")
+    run(Combat.assignHitTo(game, "assignHitTo_101_red_blue-cru_6_2", FakeInteraction(channel), True))
+    answer = next(cid for cid in buttons(channel) if "_gnatsSacrifice_101_yes_" in cid)
+    run(Combat.resolveGnatSacrifice(game, FakeInteraction(channel), answer.split("_", 1)[1]))
+    text = "\n".join(str(content) for content, _ in channel.sent)
+    assert "your Cruiser by 1" in text and "blue-cru" not in text
+    assert "blue: an Interceptor was sacrificed" in text
+    assert "ships_destroyed_by_red" not in reload(game).gamestate["board"]["101"]
+
+
+def test_kill_em_all_text_is_on_its_own_line_and_mentions_the_attacker(make_game, run):
+    game = _fight(make_game, ["blue-cru", "blue-cru", "red-cru"])
+    interaction = _hit(game, run, "blue-cru", 6)
+    text = " ".join(content for content, _kwargs in interaction.channel.sent if content)
+    assert "\nKill Em All:" in text and "class.\n<@tester> destroyed" in text.replace("\n\n", "\n")
+
+
+def test_interceptors_bombing_destroy_one_cube_each_even_after_rerolls(make_game, run):
+    game = make_game({
+        "advanced_ai": 0, "wa_ai": 0, "player_count": 2, "roundNum": 1,
+        "players": {"1": _swarm(), "2": player_stats("hyd", color="red")},
+        "board": {"101": {"owner": "red", "sector": 101, "disctile": 0, "player_ships": ["blue-int"],
+                          "money_pop": [1], "science_pop": [1], "material_pop": [1]}}}, game_id="aeb1")
+    channel = FakeChannel("aeb1-actions")
+    for _ in range(2):
+        run(Combat.killPop(game, "killPop_101_money", FakeInteraction(channel), game.get_player(1)))
+    state = reload(game).gamestate["board"]["101"]
+    assert state["money_pop"] == [0] and state["science_pop"] == [1]  # the second click destroyed nothing
+    assert any("only one planet" in str(content) for content, _ in channel.sent)
+    # the automatic "destroy everything" button obeys the same cap
+    game.gamestate["board"]["101"]["money_pop"] = [1]
+    game.update()
+    run(InfluenceButtons.removeInfluenceFinish(game, FakeInteraction(channel), "removeInfluenceFinish_101_graveYard",
+                                               False, game.get_player(1)))
+    state = reload(game).gamestate["board"]["101"]
+    assert state["owner"] == "red" and len(PopulationButtons.findFullPopulation(reload(game), "101")) == 2

@@ -38,10 +38,12 @@ def test_swarm_faction_stats_match_printed_card():
 def test_swarm_blueprints_and_base_stats():
     swa = FACTIONS["swa"]
     assert swa["interceptor_parts"] == ["ioc", "nud"]
-    assert swa["blueprint_slots"] == {"interceptor": [[1, 0], [1, 4]]}
-    assert swa["cruiser_parts"] == ["elc", "ioc", "empty", "nus", "hul", "nud"]
-    assert swa["dread_parts"] == ["elc", "ioc", "ioc", "empty", "nus", "hul", "hul", "nud"]
-    assert swa["starbase_parts"] == ["elc", "ioc", "hul", "empty", "hul"]
+    # one cell per printed part rectangle: 2 / 5 / 7 / 4, no extra empty slot
+    assert swa["cruiser_parts"] == ["elc", "ioc", "nus", "hul", "nud"]
+    assert swa["dread_parts"] == ["elc", "ioc", "ioc", "nus", "hul", "hul", "nud"]
+    assert swa["starbase_parts"] == ["elc", "ioc", "hul", "hul"]
+    for ship in ("interceptor", "cruiser", "dread", "starbase"):
+        assert len(swa["blueprint_slots"][ship]) == len(swa[f"{ship}_parts"])
     assert [swa[key] for key in ("base_interceptor_speed", "base_cruiser_speed",
                                  "base_dread_speed", "base_starbase_speed")] == [0, 1, 0, 2]
     assert [swa[key] for key in ("base_interceptor_nrg", "base_cruiser_nrg",

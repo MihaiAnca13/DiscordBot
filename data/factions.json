@@ -4862,7 +4862,6 @@
                 "cruiser_parts": [
                         "elc",
                         "ioc",
-                        "empty",
                         "nus",
                         "hul",
                         "nud"
@@ -4871,7 +4870,6 @@
                         "elc",
                         "ioc",
                         "ioc",
-                        "empty",
                         "nus",
                         "hul",
                         "hul",
@@ -4881,7 +4879,6 @@
                         "elc",
                         "ioc",
                         "hul",
-                        "empty",
                         "hul"
                 ],
                 "military_tech": [],
@@ -4910,7 +4907,10 @@
                                         1,
                                         4
                                 ]
-                        ]
+                        ],
+                        "cruiser": [[0, 1], [1, 0], [0, 5], [1, 4], [2, 5]],
+                        "dread": [[0, 1], [1, 0], [2, 0], [0, 5], [1, 4], [2, 4], [3, 5]],
+                        "starbase": [[0, 0], [2, 0], [0, 4], [2, 4]]
                 },
                 "portrait_image": true,
                 "colony_ships": 5,
