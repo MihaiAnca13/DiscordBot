@@ -178,11 +178,12 @@ class Session:
 
     def visible(self, seat):
         """Live entries this seat can see, with other seats' FCID buttons dropped."""
-        prefix = f"FCID{self.colour(seat)}_"
+        others = tuple(f"FCID{p['color']}_" for key, p in GamestateHelper(None, self.game_id).gamestate["players"].items()
+                       if key != str(seat))  # FCIDdummy_ buttons (Declare Winner) stay visible to everyone
         for rec in self.log.entries.values():
             if rec["deleted"] or rec["private"] not in (None, seat):
                 continue
-            buttons = [b for b in rec["buttons"] if not (b[1] or "").startswith("FCID") or b[1].startswith(prefix)]
+            buttons = [b for b in rec["buttons"] if not (b[1] or "").startswith(others)]
             yield {**rec, "buttons": buttons}
 
     @staticmethod
@@ -236,6 +237,9 @@ def plain(label):
 def press(session, seat, key):
     matches = {b[1]: (rec, b) for rec in session.visible(seat) for b in rec["buttons"]
                if key == b[1] or plain(key) == plain(b[0])}  # later posts win a repeated custom_id
+    if len(matches) > 1 and not any(key == c for c in matches):  # a label: the newest live post wins
+        newest = max((rec["id"] for rec, b in matches.values() if not b[2]), default=0)
+        matches = {c: m for c, m in matches.items() if m[0]["id"] == newest and not m[1][2]}
     if len(matches) != 1:
         for rec, b in matches.values():
             print(f"  [{b[0]}] {b[1]}  in #{rec['id']}: {(rec['content'] or '')[:80]!r}")

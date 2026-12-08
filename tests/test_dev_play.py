@@ -27,3 +27,24 @@ def test_play_new_show_press_img(tmp_path, capsys, games_dir):
     assert "[T, Combat] hi" in capsys.readouterr().out  # thread posts are logged and shown
     main(["img", game, "player", "1"], root)
     assert (tmp_path / "games" / game / "out" / "player_1.png").stat().st_size > 0
+
+
+def test_dummy_buttons_are_visible_and_labels_pick_the_newest_post(tmp_path, capsys, games_dir):
+    root = str(tmp_path / "games")
+    main(["new", "--factions", "swa,hiv", "--community", "--seed", "1"], root)
+    game = capsys.readouterr().out.split()[0]
+    session = Session(game)
+    sent = lambda cid, label: session.log.write({
+        "op": "send", "id": max(session.log.entries) + 1, "where": "channel", "private": None, "content": "",
+        "buttons": [[label, cid, False]], "embeds": [], "files": [], "deleted": False})
+    sent("FCIDdummy_declareWinner", "Declare Winner")
+    assert any(b[1] == "FCIDdummy_declareWinner" for rec in session.visible("2") for b in rec["buttons"])
+    from dev.play import press
+    capsys.readouterr()
+    press(session, "2", "declare winner")
+    assert "pressed FCIDdummy_declareWinner" in capsys.readouterr().out
+    colour = session.colour("1")
+    sent(f"FCID{colour}_old", "Go")
+    sent(f"FCID{colour}_new", "Go")
+    press(session, "1", "go")
+    assert f"pressed FCID{colour}_new" in capsys.readouterr().out

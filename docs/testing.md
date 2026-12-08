@@ -68,3 +68,5 @@ python -m dev.play state aeb1
 python -m dev.play img aeb1 board|player 2|tile 201|blueprints 2   # PNGs in dev/games/aeb1/out/
 python -m dev.play stage aeb1 units 102 blue-cru red-int          # also: tile, player
 ```
+
+Limitation: `stage` only places tiles, ships and player fields; it cannot set tile cubes, harvest state or combat state (edit the game JSON by hand for those).
