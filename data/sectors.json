@@ -6387,8 +6387,8 @@
       1
     ],
     "money1_snap": [
-      795,
-      692
+      765,
+      655
     ],
     "money2_snap": [],
     "moneyadv_pop": [],
@@ -6401,7 +6401,7 @@
       0
     ],
     "scienceadv1_snap": [
-      630,
+      665,
       109
     ],
     "scienceadv2_snap": [],
@@ -6409,7 +6409,7 @@
       1
     ],
     "material1_snap": [
-      205,
+      280,
       224
     ],
     "material2_snap": [],
@@ -6417,7 +6417,7 @@
       0
     ],
     "materialadv1_snap": [
-      205,
+      280,
       339
     ],
     "materialadv2_snap": [],
@@ -6429,9 +6429,9 @@
     "neutraladv2_snap": [],
     "int_snap": [420, 132],
     "cru_snap": [844, 516],
-    "drd_snap": [404, 788],
-    "sb_snap": [268, 620],
-    "mon_snap": [612, 724],
+    "drd_snap": [380, 788],
+    "sb_snap": [268, 590],
+    "mon_snap": [592, 724],
     "orb_snap": [
       770,
       150
