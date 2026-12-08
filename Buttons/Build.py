@@ -392,7 +392,7 @@ class BuildButtons:
                                            "ship class. Nothing was built.")
             return
         queen = f"{player['color']}-sb"
-        if queen in build:
+        if Hive.has_queen(player) and queen in build:
             converted = player_helper.stats.pop("hiveConvert", None)
             old = f"{player['color']}-{converted['ship']}" if converted else None
             if (len(build) != 1 or not converted or converted["loc"] != loc
