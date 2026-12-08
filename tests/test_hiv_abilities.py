@@ -182,3 +182,38 @@ def test_done_harvesting_is_refused_while_an_unlock_is_pending(start_game, run):
     interaction = FakeInteraction(channel)
     run(HiveButtons.finishHarvest(game, player, interaction))
     assert reload(game).get_player(1)["hiveUnlockPending"] == 1
+
+
+def test_unlock_menu_offers_a_slot_locked_after_a_queen_death(start_game, run, press):
+    from Buttons.Hive import HiveButtons
+    game, channel = hive_game(start_game)
+    game.destroy_ship("blue-sb", "201", "ai")
+    game.update()
+    run(HiveButtons.offerLocks(reload(game), channel))
+    press(channel, 1, "FCIDblue_hiveLock_3")
+    game = reload(game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.gamestate["board"]["201"]["player_ships"].append("blue-sb")
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    press(channel, 1, "FCIDblue_hiveUnlockMenu_201")
+    press(channel, 1, "FCIDblue_hiveUnlock_3_201")
+    assert reload(game).get_player(1)["starbase_parts"][3] == "empty"
+
+
+def test_all_pass_offers_harvest(start_game, press):
+    game, channel = hive_game(start_game)
+    press(channel, 1, "FCIDblue_passForRound")
+    press(channel, 2, "FCIDred_passForRound")
+    assert "hiveHarvest" in buttons(channel)
+
+
+def test_trophy_is_announced_and_queen_is_named(start_game, run):
+    from Buttons.Hive import HiveButtons
+    game, channel = hive_game(start_game)
+    game.destroy_ship("blue-sb", "201", "red")
+    game.update()
+    run(HiveButtons.offerLocks(reload(game), channel))
+    assert "takes the Hive trophy: +2 VP" in " ".join(str(m) for m in channel.sent)
+    assert Hive.ship_label(game.get_player(1), "starbase") == "Queen"
+    assert Hive.ship_label(game.get_player(2), "starbase") == "starbase"

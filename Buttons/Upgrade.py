@@ -3,7 +3,7 @@ import copy
 import json
 import logging
 import discord
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
 from helpers.PlayerHelper import DISCOVERY_PART_IDS, PlayerHelper
@@ -64,7 +64,7 @@ class UpgradeButtons:
         for ship in game.getShipsWithParts(player):
             if (f"{player['color']}-{game.getShipShortName(ship)}" in tile.get("player_ships", [])
                     and not installed.get(ship, {}).get("install")):
-                view.add_item(Button(label=ship.capitalize(), style=discord.ButtonStyle.blurple,
+                view.add_item(Button(label=Hive.ship_label(player, ship).capitalize(), style=discord.ButtonStyle.blurple,
                                      custom_id=f"FCID{player['color']}_technoMagic_{pos}_{ship}"))
         for ship, record in installed.items():
             if record.get("install"):
@@ -125,7 +125,7 @@ class UpgradeButtons:
             if discTileUpgrade == "hiveq" and ship != "starbase":
                 continue  # Harvest grants an Upgrade activation for the Queen only
             shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(ship))
-            view.add_item(Button(label=ship.capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
+            view.add_item(Button(label=Hive.ship_label(player, ship).capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
                                  custom_id=f"FCID{player['color']}_upgradeShip_{actions}_{ship}_{discTileUpgrade}"))
         if (discTileUpgrade in ("dummy", "free") and int(actions) > 0
                 and FactionData.has(player, "adaptive_transformation")):
@@ -408,7 +408,7 @@ class UpgradeButtons:
                         and PlayerHelper.blueprint_key(ship2) in used):
                     continue
                 shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(ship2))
-                view.add_item(Button(label=ship2.capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
+                view.add_item(Button(label=Hive.ship_label(player, ship2).capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
                                      custom_id=(f"FCID{player['color']}_upgradeShip_"
                                                 f"{actions}_{ship2}_{discTileUpgrade}")))
         if FactionData.has(player, "adaptive_transformation") and actions > 0 \
@@ -600,7 +600,7 @@ class UpgradeButtons:
                             and PlayerHelper.blueprint_key(game.getShipShortName(ship)) in used):
                         continue
                     shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(ship))
-                    view.add_item(Button(label=ship.capitalize(), emoji=shipEmoji,
+                    view.add_item(Button(label=Hive.ship_label(player, ship).capitalize(), emoji=shipEmoji,
                                          style=discord.ButtonStyle.blurple,
                                          custom_id=(f"FCID{player['color']}_upgradeShip_"
                                                     f"{actions}_{ship}_dummy")))

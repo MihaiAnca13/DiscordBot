@@ -407,8 +407,8 @@ class BuildButtons:
             if shortName != "mon" and shortName != "orb":
                 shipEmoji = Emoji.getEmojiByName(player['color'] + shortName)
                 textSum += shipEmoji + " "
-            summary += " " + game.getShipFullName(shortName)
-            textSum += game.getShipFullName(shortName).capitalize() + "\n"
+            summary += " " + Hive.ship_label(player, game.getShipFullName(shortName))
+            textSum += Hive.ship_label(player, game.getShipFullName(shortName)).capitalize() + "\n"
         if suffix and moveCount == 1 and not player.get("herRaidCharged"):
             # Raid's build before the first move spends the Move action's disc now;
             # moveTo then skips it so the action still uses exactly one disc.
