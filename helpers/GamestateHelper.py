@@ -756,8 +756,9 @@ class GamestateHelper:
     def removeCertainRetreatingUnits(self, unitsToRetreat, pos):
         if "unitsToRetreat" not in self.gamestate["board"][pos]:
             self.gamestate["board"][pos]["unitsToRetreat"] = []
-        if unitsToRetreat in self.gamestate["board"][pos]["unitsToRetreat"]:
-            self.gamestate["board"][pos]["unitsToRetreat"].remove(unitsToRetreat)
+        entries = self.gamestate["board"][pos]["unitsToRetreat"]
+        if list(unitsToRetreat) in entries:  # saved entries are lists, callers pass tuples
+            entries.remove(list(unitsToRetreat))
         self.update()
 
     def getRetreatingUnits(self, pos):
