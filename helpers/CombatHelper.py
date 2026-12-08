@@ -690,7 +690,7 @@ class Combat:
         unit, _, slot = ship.partition(":")
         owner, shipType = unit.split("-", 1)
         suffix, emoji = Combat.getCombatantTag(game, pos, owner)
-        label = f"Hit {Combat.translateShipAbrToName(shipType)}{suffix}"
+        label = f"Hit {Combat.shipLabel(game, owner, shipType)}{suffix}"
         if slot:
             hp = Combat.ship_hp(game, owner, shipType)
             label += f" #{int(slot) + 1} ({hp - game.ship_damage(pos, ship)}/{hp} HP)"
@@ -1025,7 +1025,7 @@ class Combat:
                 shownShips.append(ship)
                 owner = ship.split("-")[0]
                 shipType = ship.split("-")[1]
-                view.add_item(Button(label=f"Remove {owner} {Combat.translateShipAbrToName(shipType)}",
+                view.add_item(Button(label=f"Remove {owner} {Combat.shipLabel(game, owner, shipType)}",
                                      style=discord.ButtonStyle.red, custom_id=f"{checker}removeThisUnit_{pos}_{ship}"))
         view.add_item(Button(label="Delete This", style=discord.ButtonStyle.red, custom_id="deleteMsg"))
         return view
@@ -1045,7 +1045,7 @@ class Combat:
         game.remove_units([unit], pos)
         if owner == "ai":
             owner = "AI"
-        message = f"{player['player_name']} removed 1 {owner} {Combat.translateShipAbrToName(unit)}."
+        message = f"{player['player_name']} removed 1 {owner} {Combat.shipLabel(game, unit.split('-')[0], unit)}."
         await interaction.channel.send(message)
         view = Combat.getRemovalButtons(game, pos, player)
         await interaction.message.edit(view=view)
@@ -1353,7 +1353,7 @@ class Combat:
                     missiles = "missiles on initiative " + str(speed-99)+" "
                     nonMissiles = ""
                 msg = (f"{name} rolled the following {missiles}with their {ship[2]}"
-                       f" {Combat.translateShipAbrToName(ship[1])}{'' if ship[2] == 1 else 's'}{nonMissiles}:\n")
+                       f" {Combat.shipLabel(game, colorOrAI, ship[1])}{'' if ship[2] == 1 else 's'}{nonMissiles}:\n")
                 dieNums = []
                 msg2 = "\n"
                 for x in range(ship[2]):
@@ -1591,7 +1591,7 @@ class Combat:
                     nonMissiles = " against the population"
                 shipCount = ship[2]
                 msg = (f"{name} rolled the following {missiles}with their {shipCount}"
-                       f" {Combat.translateShipAbrToName(ship[1])}{'' if shipCount == 1 else 's'}{nonMissiles}:\n")
+                       f" {Combat.shipLabel(game, colorOrAI, ship[1])}{'' if shipCount == 1 else 's'}{nonMissiles}:\n")
                 dieNums = []
                 msg2 = "\n"
                 shipRiftBackfire = 0
@@ -3994,6 +3994,14 @@ class Combat:
         emoji = Emoji._app.get(name) or next(
             (str(item) for item in interaction.guild.emojis if item.name == name), None)
         return emoji or str(dieValue)
+
+    @staticmethod
+    def shipLabel(game, owner: str, ship: str):
+        """The ship's name for players to read: the Hive's Starbase is the Queen."""
+        name = Combat.translateShipAbrToName(ship)
+        if name == "starbase" and owner != "ai" and Hive.has_queen(game.getPlayerObjectFromColor(owner)):
+            return "Queen"
+        return name
 
     @staticmethod
     def translateShipAbrToName(ship: str):

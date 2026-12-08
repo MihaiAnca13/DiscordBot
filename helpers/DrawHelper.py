@@ -668,6 +668,8 @@ class DrawHelper:
             return "+1 INT"
         if action == "research" and FactionData.has(player, "organic_tech"):
             return "1* UPG"
+        if action == "move" and FactionData.has(player, "symbiotes"):
+            return "+ SYMBIOTE"  # the board prints "2+": a teleport rides along
         return None
 
     @staticmethod
@@ -1417,6 +1419,10 @@ class DrawHelper:
                 # keep the stat header, draw the faction's own slot shape below it
                 ship_blueprint = ship_blueprint.crop((0, 0, ship_blueprint.width, 83))
                 slot_cells[ship] = self.draw_blueprint_slots(context, (2250 + 550 * slot + mod, 70), layout)
+            if ship == "sb" and FactionData.has(player, "queen"):
+                # the Queen is not a Starbase: wipe the cost circle and the word STARBASE, the class art says Queen
+                ship_blueprint = ship_blueprint.copy()
+                ship_blueprint.paste((0, 0, 0, 0), (0, 0, 172, 38))
             context.paste(ship_blueprint, (2250 + 550 * slot+mod, 70))
             counter = slot
             shipMod = PlayerShip(player, shipFullName)
@@ -1444,8 +1450,9 @@ class DrawHelper:
                                              stroke_width=stroke_width, stroke_fill=stroke_color)
             if ship =="drd":
                 mod += 5
-            text_drawable_image.text((2250 + 550 * slot+mod+10, 70), f"{cost}", color, font=font,
-                                             stroke_width=stroke_width, stroke_fill=stroke_color)
+            if not (ship == "sb" and FactionData.has(player, "queen")):  # the Queen is not bought: no cost circle
+                text_drawable_image.text((2250 + 550 * slot+mod+10, 70), f"{cost}", color, font=font,
+                                                 stroke_width=stroke_width, stroke_fill=stroke_color)
             shortF = faction
             if "terran" in shortF:
                 shortF = "terran"

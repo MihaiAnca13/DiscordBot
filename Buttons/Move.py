@@ -104,7 +104,7 @@ class MoveButtons:
         for shipType in MoveButtons.getMovableShipTypes(game, player, originT, moveCount, ship_filter):
             ship = PlayerShip(player, shipType)
             shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(shipType))
-            view.add_item(Button(label=f"{shipType.capitalize()} (Range: {ship.getRange()})", emoji=shipEmoji,
+            view.add_item(Button(label=f"{Hive.ship_label(player, shipType).capitalize()} (Range: {ship.getRange()})", emoji=shipEmoji,
                                  style=discord.ButtonStyle.blurple,
                                  custom_id=(f"FCID{player['color']}_moveThisShip_{originT}"
                                             f"_{shipType}_{moveCount}{suffix}")))
@@ -117,7 +117,7 @@ class MoveButtons:
     def buildMoveQueueView(player, origin: str, shipType: str, moveCount: str, selected: int,
                            max_selected: int, suffix: str):
         view = View()
-        view.add_item(Button(label=f"Add {shipType.capitalize()} ({selected}/{max_selected})",
+        view.add_item(Button(label=f"Add {Hive.ship_label(player, shipType).capitalize()} ({selected}/{max_selected})",
                              style=discord.ButtonStyle.blurple,
                              disabled=selected >= max_selected,
                              custom_id=(f"FCID{player['color']}_moveQueueAdd_{origin}_{shipType}"
@@ -153,7 +153,7 @@ class MoveButtons:
                            MoveButtons.getRemainingMoveActivations(player, int(moveCount), nested))
         selected = min(selected + 1, max_selected)
         view = MoveButtons.buildMoveQueueView(player, origin, shipType, moveCount, selected, max_selected, suffix)
-        await interaction.message.edit(content=(f"{player['player_name']}, select how many {shipType}s to move "
+        await interaction.message.edit(content=(f"{player['player_name']}, select how many {Hive.ship_label(player, shipType)}s to move "
                                                f"from {game.get_tile_label(origin)} "
                                                f"({max_selected} activations available)."), view=view)
 
@@ -200,7 +200,7 @@ class MoveButtons:
                     PlayerShip(player, shipType).getJumpDrive())
                 or destination == origin):
             await interaction.message.delete()
-            await interaction.channel.send(f"The queued {shipType} can no longer move to "
+            await interaction.channel.send(f"The queued {Hive.ship_label(player, shipType)} can no longer move to "
                                            f"{game.get_tile_label(destination)}.")
             await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount - 1)
             return
@@ -440,18 +440,18 @@ class MoveButtons:
         # Armada Orders: one ship per activation, so no batching
         if not is_queued_move and max_selected > 1 and not FactionData.has(player, "armada_orders"):
             view = MoveButtons.buildMoveQueueView(player, originT, shipType, moveCount, 1, max_selected, suffix)
-            await interaction.message.edit(content=(f"{player['player_name']}, select how many {shipType}s to move "
+            await interaction.message.edit(content=(f"{player['player_name']}, select how many {Hive.ship_label(player, shipType)}s to move "
                                                    f"from {game.get_tile_label(originT)} "
                                                    f"({max_selected} activations available)."), view=view)
             return
         if not movable or shipRange <= 0:
             await interaction.message.delete()
             if is_queued_move:
-                await interaction.channel.send(f"The remaining {shipType}s can no longer move from "
+                await interaction.channel.send(f"The remaining {Hive.ship_label(player, shipType)}s can no longer move from "
                                                 f"{game.get_tile_label(originT)}.")
                 await MoveButtons.sendMoveContinuation(game, player, interaction, max(0, int(moveCount) - 1))
             else:
-                await interaction.channel.send(f"No {shipType}s can move from {game.get_tile_label(originT)} right now.")
+                await interaction.channel.send(f"No {Hive.ship_label(player, shipType)}s can move from {game.get_tile_label(originT)} right now.")
             return
         tiles = MoveButtons.getTilesInRange(game, player, originT, shipRange, ship.getJumpDrive())
         if originT in tiles:
@@ -478,7 +478,7 @@ class MoveButtons:
 
         await interaction.message.delete()
         await interaction.channel.send(f"{player['player_name']}, select the tile you would like to move "
-                                       f"a {shipType} from {game.get_tile_label(originT)} to.", view=view)
+                                       f"a {Hive.ship_label(player, shipType)} from {game.get_tile_label(originT)} to.", view=view)
         for page in extra_pages:
             page_view = View()
             for button in page:
@@ -505,14 +505,18 @@ class MoveButtons:
         if one_move_per_ship(player) and 1 <= moveCount <= FactionData.action_apt(player, "move"):
             if MoveButtons.getMovableShipsOfType(game, player, originT, shipType, moveCount) < 1:
                 # a stale button, a ship that already moved, or a bad 3rd class
-                await interaction.channel.send(f"{one_move_per_ship_label(player)}: no {shipType} can make that move now.")
+                await interaction.channel.send(f"{one_move_per_ship_label(player)}: no {Hive.ship_label(player, shipType)} can make that move now.")
                 return
             player_helper.stats.setdefault("armadaMoves", []).append([destination, game.getShipShortName(shipType)])
         tile_ships = game.gamestate["board"][destination]["player_ships"]
         moved = game.move_unit(shipName, originT, destination)
         game.fixshipsOrder(destination)
         drawing = DrawHelper(game.gamestate)
-        await interaction.channel.send(f"{player['player_name']} Moved a {shipType} from "
+        shown = Hive.ship_label(player, shipType).capitalize()
+        what = (f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
+                if moveCount == 0 and FactionData.has(player, "symbiotes")
+                else f"Moved a {Hive.ship_label(player, shipType)}")
+        await interaction.channel.send(f"{player['player_name']} {what} from "
                                        f"{game.get_tile_label(originT)} to {game.get_tile_label(destination)}.",
                                        file=await asyncio.to_thread(drawing.board_tile_image_file, destination))
         owner = game.gamestate["board"][destination]["owner"]
@@ -601,7 +605,7 @@ class MoveButtons:
                 player_helper.spend_influence_on_action("move")
         if nested or moveCount == 1:
             game.update_player(player_helper)
-        player_helper.specifyDetailsOfAction(f"Moved a {shipType} from {originT} to {destination}.")
+        player_helper.specifyDetailsOfAction(f"Moved a {Hive.ship_label(player, shipType)} from {originT} to {destination}.")
         game.update_player(player_helper)
         if moveCount == 0 and FactionData.has(player, "symbiotes"):  # a Symbiote teleport rides on a move that was already paid for
             await interaction.message.delete()
@@ -674,7 +678,7 @@ class MoveButtons:
                                  custom_id=f"FCID{player['color']}_startMove_{moveCount + 1}"))
         if (queue_remaining > 0 and moveCount > 0 and FactionData.action_apt(player, "move") > moveCount
                 and not player.get("passed")):
-            view.add_item(Button(label=f"Move next queued {shipType} to {destination_label}"
+            view.add_item(Button(label=f"Move next queued {Hive.ship_label(player, shipType)} to {destination_label}"
                                        f" ({queue_remaining} left)",
                                  style=discord.ButtonStyle.green,
                                  custom_id=(f"FCID{player['color']}_moveQueueContinue_{origin}_{shipType}"

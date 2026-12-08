@@ -44,6 +44,11 @@ def has_queen(player):
     return FactionData.has(player, "queen")
 
 
+def ship_label(player, ship):
+    """A ship class's name for players to read: the Hive's Starbase is the Queen."""
+    return "Queen" if ship in ("starbase", "sb") and has_queen(player) else ship
+
+
 def locked_slots(player):
     return [index for index, part in enumerate(player["starbase_parts"]) if part == "lck"]
 
@@ -103,3 +108,4 @@ def queen_destroyed(game, owner_color, destroyer):
     player["hiveLockPending"] = player.get("hiveLockPending", 0) + 1
     if destroyer not in ("ai", "blackhole", "supernova") and destroyer != owner_color:
         game.gamestate["queenTrophy"] = destroyer
+        game.gamestate["queenTrophyNews"] = destroyer  # offerLocks announces it, it has a channel

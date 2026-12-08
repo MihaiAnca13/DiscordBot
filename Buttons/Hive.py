@@ -209,7 +209,12 @@ class HiveButtons:
 
     @staticmethod
     async def offerLocks(game: GamestateHelper, channel):
-        """A Queen died: her owner replaces a Locked tile over any Queen slot."""
+        """A Queen died: say who takes the Trophy, then her owner replaces a Locked tile over any Queen slot."""
+        taker = game.gamestate.pop("queenTrophyNews", None)
+        if taker:
+            game.update()
+            await channel.send(f"{game.getPlayerObjectFromColor(taker)['player_name']} killed the Queen and takes"
+                               f" the Hive trophy: +{Hive.TROPHY_VP} VP.")
         for player in game.gamestate["players"].values():
             if not player.get("hiveLockPending") or player.get("hiveLockPrompted"):
                 continue

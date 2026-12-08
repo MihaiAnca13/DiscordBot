@@ -106,17 +106,7 @@ class TurnButtons:
                     len(Combat.findTilesInContention(game)) > 0]):
                 await Combat.startCombatThreads(game, interaction)
                 msg += " after all battles are resolved"
-            view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
-                                 custom_id="startPopDrop"))
-            if game.gamestate["player_count"] > 3:
-                view.add_item(Button(label="Initiate Diplomatic Relations", style=discord.ButtonStyle.gray,
-                                    custom_id=f"startDiplomaticRelations"))
-            if "minor_species" in game.gamestate and len(game.gamestate["minor_species"]) > 0:
-                view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
-                                    custom_id=f"startMinorRelations"))
-            if any(Hive.has_queen(other) for other in game.gamestate["players"].values()):
-                view.add_item(Button(label="Hive: Harvest", style=discord.ButtonStyle.gray, custom_id="hiveHarvest"))
-            view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
+            view = TurnButtons.endOfRoundButtons(game)
             asyncio.create_task(interaction.channel.send(msg + ".", view=view))
         userN = interaction.user.display_name
         if "username" in player:
@@ -135,6 +125,23 @@ class TurnButtons:
             if thread is not None:
                 asyncio.create_task(game.showGame(thread, msg))
         # print(f"Total elapsed time for non-update part of endTurn: {elapsed_time:.2f} seconds")
+
+    @staticmethod
+    def endOfRoundButtons(game: GamestateHelper):
+        """The buttons posted once everyone has passed; both ways of ending a round build them here."""
+        view = View()
+        view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
+                             custom_id="startPopDrop"))
+        if game.gamestate["player_count"] > 3:
+            view.add_item(Button(label="Initiate Diplomatic Relations", style=discord.ButtonStyle.gray,
+                                custom_id=f"startDiplomaticRelations"))
+        if "minor_species" in game.gamestate and len(game.gamestate["minor_species"]) > 0:
+            view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
+                                custom_id=f"startMinorRelations"))
+        if any(Hive.has_queen(other) for other in game.gamestate["players"].values()):
+            view.add_item(Button(label="Hive: Harvest", style=discord.ButtonStyle.gray, custom_id="hiveHarvest"))
+        view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
+        return view
 
     @staticmethod
     async def passForRound(player, game: GamestateHelper, interaction: discord.Interaction,
@@ -190,15 +197,7 @@ class TurnButtons:
                     len(Combat.findTilesInContention(game)) > 0]):
                 await Combat.startCombatThreads(game, interaction)
                 msg += " after all battles are resolved"
-            view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
-                                 custom_id="startPopDrop"))
-            view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
-            if game.gamestate["player_count"] > 3:
-                view.add_item(Button(label="Initiate Diplomatic Relations", style=discord.ButtonStyle.gray,
-                                    custom_id=f"startDiplomaticRelations"))
-            if "minor_species" in game.gamestate and len(game.gamestate["minor_species"]) > 0:
-                view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
-                                    custom_id=f"startMinorRelations"))
+            view = TurnButtons.endOfRoundButtons(game)
             await interaction.channel.send(msg + ".", view=view)
         await game.updateNamesAndOutRimTiles(interaction)  # fills in 'username' for old saves
         msg2 = f"{player['username']} Passed"
