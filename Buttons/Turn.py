@@ -200,8 +200,8 @@ class TurnButtons:
                 view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
                                     custom_id=f"startMinorRelations"))
             await interaction.channel.send(msg + ".", view=view)
+        await game.updateNamesAndOutRimTiles(interaction)  # fills in 'username' for old saves
         msg2 = f"{player['username']} Passed"
-        await game.updateNamesAndOutRimTiles(interaction)
         await interaction.message.delete()
         if "-" in interaction.channel.name:
             thread_name = interaction.channel.name.split("-")[0] + "-bot-map-updates"
