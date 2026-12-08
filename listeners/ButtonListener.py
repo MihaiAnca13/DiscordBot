@@ -44,7 +44,7 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "offerRelationsTo", "acceptRelationsWith", "declineRelationsWith", "formMinorRelations",
                   "reducePopFor", "addCubeToTrack", "drawReputation", "dontDrawReputation",
                   "ancientsCube", "setupTech", "reservedTile", "carapaceDone", "carapaceMissile",
-                  "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives",
+                  "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives", "gnatsSacrifice",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
                   "finishSetupResources", "placeHarvester", "harvesterResource")
@@ -567,6 +567,10 @@ class ButtonListener(commands.Cog):
             await Combat.wolfPackChoice(game, customID, interaction)
         elif customID.startswith("rerollDie"):
             await Combat.rerollDie(game, customID, interaction, player, player_helper)
+        elif customID.startswith("gnatsSacrifice_"):
+            await Combat.resolveGnatSacrifice(game, interaction, customID)
+        elif customID.startswith("gnatsAction_"):
+            await TurnButtons.gnatsAction(player, game, interaction, customID, player_helper)
         elif customID.startswith("nineLives_"):
             await Combat.resolveNineLives(game, player_helper, interaction, customID)
         elif customID.startswith("lyraReroll_"):

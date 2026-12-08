@@ -15,7 +15,7 @@ from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
 from helpers.PlayerHelper import PlayerHelper
-from helpers.ShipHelper import AI_Ship, PlayerShip
+from helpers.ShipHelper import AI_Ship, PlayerShip, ship_damage_slots
 from helpers.Turtugan import Carapace
 from jproperties import Properties
 
@@ -279,6 +279,7 @@ class Combat:
         tile.pop("nineLivesPending", None)
         tile.pop("nineLivesRiftBackfire", None)
         tile.pop("nineLivesOldLength", None)
+        tile.pop("gnatsPending", None)
         tile.pop("lyraRerollPending", None)
         tile.pop("lyraRerollToken", None)
         tile.pop("rolledSteps", None)
@@ -1634,6 +1635,10 @@ class Combat:
                         # A Rift miss can still backfire or be rerolled by Lyra.
                         for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total])
+                if (speed == 1000 and shipModel.ship_type == "interceptor" and len(dieNums) > ship[2]
+                        and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "gnats")):
+                    del dieNums[ship[2]:]  # Gnats: each Interceptor destroys at most one planet
+                    msg += "Gnats: each Interceptor can destroy only one planet, so the extra hits are lost.\n"
                 if computerVal > 0:
                     msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal, shipModel)
                 if (FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "built_for_war")
@@ -3562,6 +3567,87 @@ class Combat:
         return False
 
     @staticmethod
+    def spillExcessDamage(game: GamestateHelper, pos: str, ship: str, hull: int, excess: int, killer: str):
+        """Kill Em All: damage beyond what destroyed a Swarm ship lands on the most damaged other ship of its class."""
+        text = ""
+        while excess > 0:
+            slots = ship_damage_slots(game.gamestate["board"][pos], ship)
+            living = [index for index, value in enumerate(slots) if value is not None]
+            if not living:
+                break
+            target = f"{ship}:{max(living, key=lambda index: slots[index])}"
+            total = game.add_damage(target, pos, excess)
+            if total <= hull:
+                text += f" Kill Em All: the excess {excess} damage hit another ship of the same class."
+                break
+            excess = total - hull - 1
+            game.destroy_ship(target, pos, killer)
+            text += " Kill Em All: the excess damage destroyed another ship of the same class."
+        return text
+
+    @staticmethod
+    def gnat_sacrifice_target(game: GamestateHelper, pos: str, owner: str, target: str):
+        """Gnats: the Swarm player who could sacrifice an Interceptor (not the ship being hit) to soften this hit."""
+        if owner == "ai" or not FactionData.has(game.getPlayerObjectFromColor(owner), "gnats"):
+            return None
+        interceptors = game.gamestate["board"][pos]["player_ships"].count(f"{owner}-int")
+        return owner if interceptors - (target.partition(":")[0] == f"{owner}-int") > 0 else None
+
+    @staticmethod
+    async def offerGnatSacrifice(game: GamestateHelper, interaction: discord.Interaction, pos: str, owner: str,
+                                 buttonID: str, button: bool):
+        """Hold a hit on a Swarm ship until its owner decides whether an Interceptor is sacrificed."""
+        tile = game.gamestate["board"][pos]
+        token = tile.get("gnatsToken", 0) + 1
+        tile["gnatsToken"] = token
+        tile.setdefault("gnatsPending", []).append({"token": token, "id": buttonID})
+        if button:
+            await interaction.message.delete()  # the hit stays counted in unresolvedHits
+        else:
+            tile["unresolvedHits"] = tile.get("unresolvedHits", 0) + 1
+        game.update()
+        view = View()
+        view.add_item(Button(label="Sacrifice an Interceptor (-1 damage)", style=discord.ButtonStyle.green,
+                             custom_id=f"FCID{owner}_gnatsSacrifice_{pos}_yes_{token}"))
+        view.add_item(Button(label="Take the hit", style=discord.ButtonStyle.red,
+                             custom_id=f"FCID{owner}_gnatsSacrifice_{pos}_no_{token}"))
+        player = game.getPlayerObjectFromColor(owner)
+        await interaction.channel.send(f"{player['player_name']}, Gnats: sacrifice an Interceptor to reduce the"
+                                       f" damage of this hit on {buttonID.split('_')[3].split(':')[0]} by 1?",
+                                       view=view)
+
+    @staticmethod
+    async def resolveGnatSacrifice(game: GamestateHelper, interaction: discord.Interaction, customID: str):
+        pos, mode, token = customID.split("_")[1:4]
+        tile = game.gamestate["board"].get(pos, {})
+        entry = next((item for item in tile.get("gnatsPending", []) if str(item["token"]) == token), None)
+        if entry is None or mode not in ("yes", "no"):
+            await interaction.followup.send("This Gnats choice was already resolved.", ephemeral=True)
+            return
+        tile["gnatsPending"].remove(entry)
+        parts = entry["id"].split("_")
+        target = parts[3]
+        owner = target.split("-")[0]
+        if mode == "yes":
+            ship = f"{owner}-int"
+            slots = ship_damage_slots(tile, ship)
+            hit = None
+            if target.partition(":")[0] == ship:  # the Interceptor taking the hit cannot be the one sacrificed
+                hit = (int(target.partition(":")[2]) if ":" in target
+                       else slots.index(max(value for value in slots if value is not None)))
+            others = [index for index, value in enumerate(slots) if value is not None and index != hit]
+            if not others:
+                await interaction.channel.send("No other Interceptor remains to sacrifice; the hit stands.")
+            else:
+                game.destroy_ship(f"{ship}:{max(others, key=lambda index: slots[index])}", pos, owner)
+                dealt = parts[5].rstrip("!")
+                parts[5] = str(max(0, int(dealt) - 1)) + ("!" if parts[5].endswith("!") else "")
+                await interaction.channel.send("An Interceptor was sacrificed: the hit does 1 less damage.")
+        tile["gnatsDecided"] = True
+        game.update()
+        await Combat.assignHitTo(game, "_".join(parts), interaction, True)
+
+    @staticmethod
     def hitTargetPresent(game, pos, target):
         ship = target.partition(":")[0]
         ships = game.gamestate["board"][pos]["player_ships"]
@@ -3610,6 +3696,11 @@ class Combat:
             return
         shipType = ship.split("-")[1]
         shipOwner = ship.split("-")[0]
+        gnats_decided = tile.pop("gnatsDecided", False)
+        if (not gnats_decided and int(dieDam) > 0
+                and Combat.gnat_sacrifice_target(game, pos, shipOwner, target)):
+            await Combat.offerGnatSacrifice(game, interaction, pos, shipOwner, buttonID, button)
+            return
         suffix, _emoji = Combat.getCombatantTag(game, pos, shipOwner)
         if shipOwner == "ai":
             advanced = game.gamestate["advanced_ai"]
@@ -3639,6 +3730,7 @@ class Combat:
                 hitsToAssign = max(game.gamestate["board"][pos].get("unresolvedHits", 0) - 1, 0)
                 game.setUnresolvedHits(hitsToAssign, pos)
             if shipModel.hull < damage:
+                killer = colorOrAI
                 if colorOrAI not in ship:
                     if ship.startswith("ai-anc"):
                         game.gamestate["board"][pos]["ancientDestroyedInPairing"] = True
@@ -3651,7 +3743,11 @@ class Combat:
                         dummyKiller = attackerSide[0]
                     if defenderSide and colorOrAI not in defenderSide:
                         dummyKiller = defenderSide[0]
+                    killer = dummyKiller
                     gained = game.destroy_ship(target, pos, dummyKiller)
+                if shipOwner != "ai" and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "kill_em_all"):
+                    msg += Combat.spillExcessDamage(game, pos, ship, shipModel.hull,
+                                                    damage - shipModel.hull - 1, killer)
                 if gained:
                     owner = game.getPlayerObjectFromColor(shipOwner)
                     msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "

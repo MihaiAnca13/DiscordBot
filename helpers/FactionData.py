@@ -101,6 +101,11 @@ def tech_masters_extra(player):
     return of(player).get("tech_masters_extra", TECH_MASTERS_EXTRA)
 
 
+def orbital_cube_types(player):
+    """The cube types an orbital takes: gold only for Larval Hive."""
+    return ["money"] if has(player, "larval_hive") else ["money", "science"]
+
+
 def action_apt(player, action, default=None):
     """The activations this action has, including a paid Midas Touch activation.
 

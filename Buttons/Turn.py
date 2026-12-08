@@ -439,6 +439,7 @@ class TurnButtons:
         """Open Alliance leaving until the player takes an action or passes."""
         player["allianceLeaveClosed"] = False
         player.pop("actionFinished", None)
+        player.pop("gnatsUsed", None)
         game.gamestate["activePlayerColor"] = [player["color"]]
         game.update()
 
@@ -630,6 +631,32 @@ class TurnButtons:
             await InfluenceButtons.startInfluence(game, player, interaction)
 
     @staticmethod
+    async def gnatsAction(player, game: GamestateHelper, interaction: discord.Interaction, customID: str,
+                          player_helper: PlayerHelper):
+        """Gnats: one extra Build or Move activation after a regular action, for an Interceptor only.
+
+        It reuses the single free Pulsar build / discovery move, with the Interceptor filter in the flow."""
+        from Buttons.Build import BuildButtons
+        from Buttons.Move import MoveButtons
+        action = customID.split("_")[1]
+        if (not FactionData.has(player, "gnats") or player.get("passed") or player.get("gnatsUsed")
+                or action not in ("build", "move")):
+            await interaction.followup.send("The extra Gnats activation is not available.", ephemeral=True)
+            return
+        player_helper.stats["gnatsUsed"] = True
+        player_helper.stats.pop("actionFinished", None)
+        player_helper.stats["pulsarMove" if action == "move" else "pulsarBuild"] = True
+        player_helper.stats["gnatsBuild"] = action == "build"
+        game.update_player(player_helper)
+        await interaction.message.delete()
+        await interaction.channel.send(f"{player['player_name']} takes the extra Gnats {action} activation"
+                                       " (Interceptors only).")
+        if action == "build":
+            await BuildButtons.startBuild(game, player, interaction, "startBuild2", player_helper)
+        else:
+            await MoveButtons.startMove(game, player, interaction, "startMove_8_int", False)
+
+    @staticmethod
     async def undoLastTurn(player, game: GamestateHelper, interaction: discord.Interaction):
         view = View()
         await interaction.message.delete()
@@ -697,7 +724,7 @@ class TurnButtons:
         if FactionData.has(player, "phase_technology"):
             player_helper.stats.pop("phaseBuildsThisAction", None)
             player_helper.stats.pop("phaseSwappedThisAction", None)
-        for key in ("midasBoost", "infinitePossibilitiesUsed", "battleFocusUsed",
+        for key in ("midasBoost", "gnatsBuild", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "armadaBuiltClasses", "armadaMoves", "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
                     "researchUpgrade", "exploreFinishMessage"):
             player_helper.stats.pop(key, None)
@@ -706,6 +733,10 @@ class TurnButtons:
         view = View()
         view.add_item(Button(label="End Turn", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_endTurn"))
+        if FactionData.has(player, "gnats") and not player.get("passed") and not player.get("gnatsUsed"):
+            for action in ("Build", "Move"):
+                view.add_item(Button(label=f"Gnats: extra {action} (Interceptor)", style=discord.ButtonStyle.green,
+                                     custom_id=f"FCID{player['color']}_gnatsAction_{action.lower()}"))
         if len(PopulationButtons.findEmptyPopulation(game, player)) > 0 and player["colony_ships"] > 0:
             view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{player['color']}_startPopDrop"))

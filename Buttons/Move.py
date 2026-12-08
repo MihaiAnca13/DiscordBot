@@ -21,6 +21,15 @@ from helpers.ShipHelper import PlayerShip
 ARMADA_RANK = {"sb": 0, "int": 1, "cru": 2, "drd": 3}
 
 
+def one_move_per_ship(player):
+    """Armada Orders and Swarm: every Move activation of an action uses a different ship."""
+    return FactionData.has(player, "armada_orders") or FactionData.has(player, "swarm_moves")
+
+
+def one_move_per_ship_label(player):
+    return "Armada Orders" if FactionData.has(player, "armada_orders") else "Swarm"
+
+
 class MoveButtons:
     @staticmethod
     def getMoveQueueCount(buttonID: str):
@@ -55,11 +64,11 @@ class MoveButtons:
             ships.remove(shipName)
             movable += 1
         # Armada Orders; free moves (moveCount 0 or 8) and callers without a moveCount are exempt.
-        if (moveCount is not None and FactionData.has(player, "armada_orders")
+        if (moveCount is not None and one_move_per_ship(player)
                 and 1 <= int(moveCount) <= FactionData.action_apt(player, "move")):
             moves = player.get("armadaMoves", [])
             movable = max(0, movable - moves.count([origin, short]))  # a ship that moved cannot move again
-            if len(moves) == 2:  # 3rd activation: the largest class of the three must appear once
+            if len(moves) == 2 and FactionData.has(player, "armada_orders"):  # 3rd activation: the largest class of the three must appear once
                 classes = [m[1] for m in moves] + [short]
                 top = max(classes, key=ARMADA_RANK.get)
                 if classes.count(top) > 1:
@@ -73,6 +82,8 @@ class MoveButtons:
             shipTypes.append("starbase")
         if ship_filter == "sb":
             shipTypes = ["starbase"]
+        if ship_filter == "int":  # the extra Gnats activation
+            shipTypes = ["interceptor"]
         ships = game.gamestate["board"][origin].get("player_ships", [])
         movable = []
         for shipType in shipTypes:
@@ -214,6 +225,8 @@ class MoveButtons:
             ship_types += ("sb",)
         if ship_filter == "sb":
             ship_types = ("sb",)
+        if ship_filter == "int":
+            ship_types = ("int",)
         tiles = []
         for tile in tile_map:
             if "player_ships" in tile_map[tile]:
@@ -255,7 +268,7 @@ class MoveButtons:
         view = View()
         tiles = MoveButtons.getListOfUnpinnedShipTiles(game, player, ship_filter)
         armada_hidden = False
-        if (FactionData.has(player, "armada_orders") and not nested
+        if (one_move_per_ship(player) and not nested
                 and 1 <= int(moveCount) <= FactionData.action_apt(player, "move")):
             movable_tiles = [tile for tile in tiles
                              if MoveButtons.getMovableShipTypes(game, player, tile, moveCount, ship_filter)]
@@ -290,7 +303,7 @@ class MoveButtons:
         if raid_offer and not nested:
             message += ". Raid: this Move action also includes one Build activation"
         if armada_hidden:
-            message += (". Armada Orders: each Move activation must use a different ship; "
+            message += (f". {one_move_per_ship_label(player)}: each Move activation must use a different ship; "
                         "ships that already moved this action are not shown")
         await interaction.channel.send(message, view=view)
         drawing = DrawHelper(game.gamestate)
@@ -328,10 +341,10 @@ class MoveButtons:
                              custom_id=f"FCID{player['color']}_restartTurn"))
         label = game.get_tile_label(originT)
         content = f"{player['player_name']}, select the ship you would like to move from {label}"
-        if (FactionData.has(player, "armada_orders") and not nested
+        if (one_move_per_ship(player) and not nested
                 and 1 <= int(moveCount) <= FactionData.action_apt(player, "move")
                 and not MoveButtons.getMovableShipTypes(game, player, originT, moveCount, ship_filter)):
-            content = (f"{player['player_name']}, no ship can move from {label}. Armada Orders: each Move "
+            content = (f"{player['player_name']}, no ship can move from {label}. {one_move_per_ship_label(player)}: each Move "
                        f"activation must use a different ship, and the ships there already moved this action.")
         await interaction.message.delete()
         await interaction.channel.send(content, view=view)
@@ -486,10 +499,10 @@ class MoveButtons:
         moveCount = int(buttonID.split("_")[4])
         player_color = player["color"]
         shipName = f"{player_color}-{game.getShipShortName(shipType)}"
-        if FactionData.has(player, "armada_orders") and 1 <= moveCount <= FactionData.action_apt(player, "move"):
+        if one_move_per_ship(player) and 1 <= moveCount <= FactionData.action_apt(player, "move"):
             if MoveButtons.getMovableShipsOfType(game, player, originT, shipType, moveCount) < 1:
                 # a stale button, a ship that already moved, or a bad 3rd class
-                await interaction.channel.send(f"Armada Orders: no {shipType} can make that move now.")
+                await interaction.channel.send(f"{one_move_per_ship_label(player)}: no {shipType} can make that move now.")
                 return
             player_helper.stats.setdefault("armadaMoves", []).append([destination, game.getShipShortName(shipType)])
         tile_ships = game.gamestate["board"][destination]["player_ships"]
@@ -606,7 +619,7 @@ class MoveButtons:
             else:
                 ship_filter = buttonID.rsplit("_q", 1)[-1]
                 ship_filter = ship_filter.rsplit("_", 1)[-1]
-                queue_suffix = f"_{ship_filter}" if ship_filter in ("all", "sb") else "_all"
+                queue_suffix = f"_{ship_filter}" if ship_filter in ("all", "sb", "int") else "_all"
         await interaction.message.delete()
         await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount, queue_remaining,
                                                originT, shipType, queue_suffix, game.get_tile_label(destination),

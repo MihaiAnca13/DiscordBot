@@ -661,6 +661,8 @@ class DrawHelper:
             return "+1 BUI"
         if action in ("build", "move") and FactionData.has(player, "infinite_possibilities"):
             return "+1 UPG"
+        if action in ("build", "move") and FactionData.has(player, "gnats"):
+            return "+1 INT"
         if action == "research" and FactionData.has(player, "organic_tech"):
             return "1* UPG"
         return None

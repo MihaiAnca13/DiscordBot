@@ -42,6 +42,11 @@ class UpgradeButtons:
                                  custom_id=f"FCID{player['color']}_infiniteUpgrade_{return_to}"))
 
     @staticmethod
+    def gnats_refuse(player, ship, part_data):
+        """Gnats: an Interceptor cannot take an upgrade that includes hull."""
+        return FactionData.has(player, "gnats") and ship == "interceptor" and part_data.get("hull", 0) > 0
+
+    @staticmethod
     def is_drive(part):
         with open("data/parts.json", "r") as f:
             return json.load(f).get(part, {}).get("range", 0) > 0
@@ -262,6 +267,8 @@ class UpgradeButtons:
         drawing = DrawHelper(game.gamestate)
         with open("data/parts.json", "r") as f:
             part_stats = json.load(f)
+        available_parts = {part for part in available_parts
+                           if not UpgradeButtons.gnats_refuse(player, ship, part_stats.get(part, {}))}
 
         view.add_item(Button(label="Undo", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_upgradeShip_{actions}_{ship}_{discTileUpgrade}_partsShown"))
@@ -314,6 +321,9 @@ class UpgradeButtons:
             return
         with open("data/parts.json", "r") as f:
             part_stats = json.load(f)
+        if UpgradeButtons.gnats_refuse(player, ship, part_stats.get(newPart, {})):
+            await interaction.followup.send("Gnats cannot equip any upgrade that includes hull.", ephemeral=True)
+            return
         index = 0
         if newPart != "mus":
             index = int(indexOfOldPart)
