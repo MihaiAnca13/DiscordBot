@@ -16,6 +16,7 @@ import itertools
 import json
 import pickle
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -192,8 +193,11 @@ class Session:
         lines += [f"  [{label}] {cid}{' (disabled)' if off else ''}" for label, cid, off in rec["buttons"]]
         return "\n".join(lines)
 
-    def show(self, seat, after=0):
-        for rec in self.visible(seat):
+    def show(self, seat, after=0, show_all=False):
+        """Posts still carrying an enabled button, plus the last 5 for context; show_all lists the whole log."""
+        recs = list(self.visible(seat))
+        for rec in recs[:] if show_all else [r for r in recs if r["buttons"] and not all(b[2] for b in r["buttons"])
+                                             or r in recs[-5:]]:
             if rec["id"] > after:
                 print(self.describe(rec))
 
@@ -212,6 +216,7 @@ def new(factions, community, seed):
     game.setup_techs_and_outer_rim(count, False, False)
     session = Session(game_id)
     asyncio.run(DraftButtons.generalSetup(Inter(session, "channel", 1), game, list(range(1, count + 1)), factions))
+    asyncio.run(GamestateHelper(None, game_id).updateNamesAndOutRimTiles(Inter(session, "channel", 1)))  # as the real setup does
     session.save_rng()
     print(game_id, f"(seed {seed})")
 
@@ -223,10 +228,18 @@ async def settle(coro):
         await asyncio.gather(*tasks)
 
 
+def plain(label):
+    """A label as typed: lower case, without a trailing cost or count like "(2)"."""
+    return re.sub(r"\s*\([^)]*\)$", "", label or "").strip().lower()
+
+
 def press(session, seat, key):
-    matches = {b[1]: (rec, b) for rec in session.visible(seat) for b in rec["buttons"] if key in (b[0], b[1])}
+    matches = {b[1]: (rec, b) for rec in session.visible(seat) for b in rec["buttons"]
+               if key == b[1] or plain(key) == plain(b[0])}  # later posts win a repeated custom_id
     if len(matches) != 1:
-        raise SystemExit(f"{key!r} matches {sorted(matches) or 'no visible button'}; use a custom_id")
+        for rec, b in matches.values():
+            print(f"  [{b[0]}] {b[1]}  in #{rec['id']}: {(rec['content'] or '')[:80]!r}")
+        raise SystemExit(f"{key!r} matches {len(matches) or 'no visible button'}; press one by custom_id")
     cid = next(iter(matches))
     rec, (_label, _cid, disabled) = matches[cid]
     if disabled:
@@ -301,6 +314,7 @@ def main(argv=None, root="dev/games"):
     parser.add_argument("command", choices=["new", "show", "press", "state", "img", "stage"])
     parser.add_argument("--factions", default="")
     parser.add_argument("--community", action="store_true")
+    parser.add_argument("--all", action="store_true", help="show: the full log, not just live prompts")
     parser.add_argument("--seed", type=int, default=random.randrange(2 ** 32))
     opts, rest = parser.parse_known_args(argv)
     if opts.command == "new":
@@ -311,7 +325,7 @@ def main(argv=None, root="dev/games"):
         return stage(game_id, *args)
     session = Session(game_id)
     try:
-        {"show": session.show, "press": lambda *a: press(session, *a), "state": lambda: state(session),
+        {"show": lambda seat: session.show(seat, show_all=opts.all), "press": lambda *a: press(session, *a), "state": lambda: state(session),
          "img": lambda *a: img(session, *a)}[opts.command](*args)
     finally:
         session.save_rng()
