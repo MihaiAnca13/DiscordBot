@@ -271,7 +271,7 @@ def img(session, what, arg=None):
     out.mkdir(exist_ok=True)
     if what == "board":
         from PIL import Image
-        image, name = Image.open(asyncio.run(draw.show_map()).fp), "board"
+        image, name = Image.open(draw.show_game().fp), "board"
     elif what == "tile":
         image, name = draw.board_tile_image(arg), f"tile_{arg}"
     else:

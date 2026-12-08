@@ -146,11 +146,11 @@ class UpgradeButtons:
                                  custom_id=f"FCID{player['color']}_saveDiscoveryPart"))
         if button:
             await interaction.message.delete()
-            if discTileUpgrade == "dummy":
-                view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
-                                     custom_id=f"FCID{player['color']}_restartTurn"))
-                if actions == str(FactionData.action_apt(player, "upgrade")):
-                    await interaction.channel.send(f"{player['player_name']} is using their turn to upgrade")
+            if discTileUpgrade == "dummy" and actions == str(FactionData.action_apt(player, "upgrade")):
+                await interaction.channel.send(f"{player['player_name']} is using their turn to upgrade")
+        if discTileUpgrade == "dummy":  # also after Choose Different Ship, which re-enters with button=False
+            view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{player['color']}_restartTurn"))
 
         message = f"{interaction.user.mention}, choose which ship you would like to upgrade."
         if player.get("infiniteUpgradeReturn") is not None:
