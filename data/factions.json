@@ -4914,7 +4914,7 @@
                 },
                 "portrait_image": true,
                 "colony_ships": 4,
-                "base_colony_ships": 3,
+                "base_colony_ships": 4,
                 "reputation_track": [
                         "mixed",
                         "rep",

@@ -16,7 +16,7 @@ def test_swarm_faction_stats_match_printed_card():
     assert swa["abilities"] == ["larval_hive", "swarm_moves", "kill_em_all", "gnats"]
     assert (swa["materials"], swa["science"], swa["money"]) == (2, 3, 3)
     # four on the card, one of them populates the starting Orbital (as the Exiles' fourth does)
-    assert (swa["colony_ships"], swa["base_colony_ships"]) == (4, 3)
+    assert (swa["colony_ships"], swa["base_colony_ships"]) == (4, 4)
     assert swa["home_planet"] == "258"
     assert swa["starting_ships"] == ["orb", "int"]
     assert (swa["military_tech"], swa["grid_tech"], swa["nano_tech"]) == ([], [], ["orb"])
