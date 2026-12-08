@@ -4913,7 +4913,7 @@
                         ]
                 },
                 "portrait_image": true,
-                "colony_ships": 4,
+                "colony_ships": 5,
                 "base_colony_ships": 4,
                 "reputation_track": [
                         "mixed",

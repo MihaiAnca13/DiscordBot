@@ -38,7 +38,7 @@ def test_pre_game_orbital_task_is_offered_and_takes_only_gold(make_game, run):
     assert run(PreGameButtons.placeExilesOrbital(game, player, FakeInteraction(channel), "preGameOrbital_money"))
     state = reload(game)
     assert state.gamestate["board"]["101"]["orbital_pop"] == [1]
-    assert state.get_player(1)["money_pop_cubes"] == 11 and state.get_player(1)["colony_ships"] == 3
+    assert state.get_player(1)["money_pop_cubes"] == 11 and state.get_player(1)["colony_ships"] == 4
 
 
 def test_a_later_orbital_takes_no_science_cube(make_game, run):
