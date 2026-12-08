@@ -29,14 +29,14 @@ def mind_bonus(game, pos, color, unit):
 
 
 def queen_shield(game, pos, color, unit):
-    """The Queen gets a -1 Shield for each other Hive ship present."""
+    """The Queen gets a -1 Shield (one more point of shield) for each other Hive ship present."""
     if color == "ai" or SHORT.get(unit, unit) != "sb":
         return 0
     if not FactionData.has(game.getPlayerObjectFromColor(color), "queen"):
         return 0
     ships = [ship for ship in game.gamestate["board"][pos].get("player_ships", [])
              if ship.split("-")[0] == color and ship.split("-")[1] in SHIP_RANK]
-    return -(len(ships) - 1)
+    return len(ships) - 1  # shields subtract from the roll, so this makes her harder to hit
 
 
 def has_queen(player):

@@ -170,12 +170,12 @@ class BuildButtons:
         if "stb" not in player["military_tech"] or not player.get("starbase_parts") or Hive.has_queen(player):
             ships.remove("Starbase")  # the Hive have no Starbases; the Queen comes from "Queen (convert)"
         converting = f"{player['color']}-sb" in build.split(";")
-        if converting:
-            ships.clear()  # a conversion is the whole Build action
         if "orb" not in player["nano_tech"] or "orb" in build:
             ships.remove("Orbital")
         if "mon" not in player["nano_tech"] or "mon" in build:
             ships.remove("Monolith")
+        if converting:
+            ships.clear()  # a conversion is the whole Build action
         player_ships = game.gamestate["board"][build_loc]["player_ships"]
         for shipInTile in player_ships:
             if "orb" in shipInTile and "Orbital" in ships:
