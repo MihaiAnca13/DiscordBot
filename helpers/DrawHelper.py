@@ -1464,13 +1464,14 @@ class DrawHelper:
                 if ship == "drd":
                     ship_image = ship_image.rotate(270,expand=True)
                 # the Queen's slots fill the Starbase stock spot
-                for shipCounter in range(0 if ship == "sb" and FactionData.has(player, "queen")
-                                         else player["ship_stock"][counter]):
+                stock = 0 if ship == "sb" and FactionData.has(player, "queen") else player["ship_stock"][counter]
+                step = min(35, 250 // max(stock - 1, 1))  # a big stock squeezes up instead of overflowing the income track
+                for shipCounter in range(stock):
                     mod = 0
                     if ship == "drd" or ship =="sb":
                         mod = 161
 
-                    context.paste(ship_image, (2670 + 550 * slot+mod, 150+35 * shipCounter), ship_image)
+                    context.paste(ship_image, (2670 + 550 * slot+mod, 150+step * shipCounter), ship_image)
 
 
 
