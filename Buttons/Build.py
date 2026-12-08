@@ -27,6 +27,13 @@ class BuildButtons:
         return max(0, build_apt - player.get("buildsThisAction", 0))
 
     @staticmethod
+    def buildLimit(player, suffix=""):
+        """Units this build may still place in the current system."""
+        if suffix or player.get("passed") or player.get("pulsarBuild"):
+            return 1
+        return BuildButtons.buildsLeft(player, FactionData.action_apt(player, "build"))
+
+    @staticmethod
     def armadaClasses(player, build):
         """Armada Orders: ship classes used by the first 3 build activations of this action."""
         if not FactionData.has(player, "armada_orders"):
@@ -116,11 +123,7 @@ class BuildButtons:
         view = View()
         view = BuildButtons.buildBuildButtonsView(interaction, "", 0, loc, view, player, game, suffix)
         await interaction.message.delete()
-        buildApt = FactionData.action_apt(player, "build")
-        if suffix or player.get("passed") or player.get("pulsarBuild"):
-            buildApt = 1
-        else:
-            buildApt = BuildButtons.buildsLeft(player, buildApt)
+        buildApt = BuildButtons.buildLimit(player, suffix)
         await interaction.channel.send(f"{player['player_name']}, you have {player['materials']} materials to "
                                        f"spend on up to {str(buildApt)} units in this system.", view=view)
 
@@ -133,11 +136,7 @@ class BuildButtons:
         loc = buttonID.split("_")[3]
         ship = str(buttonID.split("_")[4])
         suffix = BuildButtons.raidSuffix(buttonID)
-        buildApt = FactionData.action_apt(player, "build")
-        if suffix or player.get("passed") or player.get("pulsarBuild"):
-            buildApt = 1
-        else:
-            buildApt = BuildButtons.buildsLeft(player, buildApt)
+        buildApt = BuildButtons.buildLimit(player, suffix)
         if len(build) >= buildApt:
             await interaction.message.edit(content=(f"You cannot build any more units. Current build is:\n"
                                                     f"{build} for {cost} materials."))
@@ -218,6 +217,8 @@ class BuildButtons:
         used = BuildButtons.armadaClasses(player, build.replace("none", "").split(";"))
         if len(used) >= 3:
             used = []
+        if len([b for b in build.split(";") if b not in ("", "none")]) >= BuildButtons.buildLimit(player, suffix):
+            ships.clear()  # build limit reached: only the finish button is left
         for counter, ship in enumerate(ships):
             ship_short = game.getShipShortName(ship)
             if ship_short in used or BuildButtons.hiveBlocks(game, player, build_loc, [ship_short],
