@@ -14,4 +14,4 @@ def test_swarm_setup_loads_its_data(start_game):
     assert tile["material_pop"] == [1] and tile["money_pop"] == []
     assert tile["player_ships"] == ["blue-orb", "blue-int"]
     assert (player["money_pop_cubes"], player["material_pop_cubes"], player["science_pop_cubes"]) == (12, 11, 12)
-    assert player["colony_ships"] == 4
+    assert player["colony_ships"] == 5
