@@ -2612,7 +2612,7 @@ class Combat:
             return
         tile = game.gamestate["board"].get(pos, {})
         if (Carapace.has_pending_missiles(game, pos) or Combat.has_pending_nine_lives(game, pos)
-                or tile.get("lyraRerollPending") or Combat.technoMagicPending(game, pos)
+                or tile.get("gnatsPending") or tile.get("lyraRerollPending") or Combat.technoMagicPending(game, pos)
                 or (tile.get("phaseModuleColors") and not tile.get("phaseModulePrompted"))):
             return
         if (game.game_id, pos) in AUTO_ROLLING:

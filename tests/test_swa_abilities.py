@@ -397,3 +397,19 @@ def test_no_unit_buttons_once_the_build_limit_is_reached(make_game):
     game = _build_game(make_game, ["blue-orb"])
     assert _build_options(game, "blue-int") == ["Interceptor", "Cruiser", "Dreadnought"]
     assert _build_options(game, "blue-int;blue-int") == []
+
+
+def test_an_overkill_hit_reports_destruction_not_negative_hp(make_game, run):
+    game = _fight(make_game, ["blue-cru", "red-cru"])
+    interaction = _hit(game, run, "blue-cru", 6)
+    text = " ".join(content for content, _kwargs in interaction.channel.sent if content)
+    assert "destroyed the" in text and "hp left" not in text
+
+
+def test_no_roll_button_is_posted_while_a_gnats_sacrifice_is_pending(make_game, run):
+    game = _fight(make_game, ["blue-cru", "blue-int", "red-cru"])
+    interaction = _hit(game, run, "blue-cru", 1, decided=False)
+    assert reload(game).gamestate["board"]["101"]["gnatsPending"]
+    interaction.channel.sent.clear()
+    run(Combat.promptNextSpeed(game, "101", interaction.channel, False))
+    assert interaction.channel.sent == []
