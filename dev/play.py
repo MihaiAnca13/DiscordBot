@@ -5,7 +5,8 @@
     python -m dev.play press aeb1 2 "Explore"       # button label or custom_id; then shows the new state
     python -m dev.play state aeb1
     python -m dev.play img aeb1 board|player 2|tile 201|blueprints 2    # PNGs in dev/games/aeb1/out/
-    python -m dev.play stage aeb1 tile 102 104 blue | units 102 blue-cru red-int | player 2 '{"colony_ships": 3}'
+    python -m dev.play stage aeb1 tile 102 104 blue | units 102 blue-cru red-int | remove 102 blue-cru
+        | player 2 '{"colony_ships": 3, "military_tech": [...]}' | game '{"roundNum": 8}'
 
 Seats are player numbers (1..n). Run stage between presses. Built on the test fakes (tests/fakes.py).
 """
@@ -24,6 +25,7 @@ import config
 import setup.GameInit
 from Buttons.Draft import DraftButtons
 from helpers.DrawHelper import DrawHelper
+from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
 from helpers.PlayerHelper import PlayerHelper
 from listeners.ButtonListener import ButtonListener
@@ -150,6 +152,8 @@ class Session:
     def __init__(self, game_id):
         config.gamestate_path = str(ROOT)
         self.game_id, self.where = game_id, "channel"
+        Emoji._app = {f"dice_{c}_{n}": f"<:dice_{c}_{n}:1>" for c in ("antimatter", "rift", "plasma", "soliton", "ion")
+                      for n in range(1, 7)}  # so rolls print as :dice_red_5: instead of bare numbers
         self.dir = ROOT / game_id
         self.log = Log(self.dir)
         FakeMessage._ids = itertools.count(max(self.log.entries, default=0) + 1)
@@ -189,7 +193,7 @@ class Session:
     @staticmethod
     def describe(rec):
         tag = "private" if rec["private"] else rec["where"]
-        lines = [f"#{rec['id']} [{tag}] {rec['content'] or ''}"]
+        lines = [f"#{rec['id']} [{tag}] {re.sub(r'<a?:(\w+):\d+>', r':\1:', rec['content'] or '')}"]
         lines += [f"  embed: {e}" for e in rec["embeds"]] + [f"  file: {f}" for f in rec["files"]]
         lines += [f"  [{label}] {cid}{' (disabled)' if off else ''}" for label, cid, off in rec["buttons"]]
         return "\n".join(lines)
@@ -290,27 +294,34 @@ def img(session, what, arg=None):
 
 
 def stage(game_id, op, *args):
-    """Place a sector, add ships or edit a player in a saved game. Run it between presses."""
+    """Place a sector, add or remove ships, edit a player or the game in a saved game. Run it between presses."""
     game = GamestateHelper(None, game_id)
     if op == "tile":
         position, sector, *owner = args
         game.add_tile(position, 0, sector, *owner)
-    elif op == "units":
+    elif op in ("units", "remove"):
         position, *units = args
-        for unit in units:
+        if position not in game.gamestate["board"]:
+            raise SystemExit(f"no tile at {position}; run `stage {game_id} tile {position} <sector> [owner]` first")
+        if op == "remove":
+            for color in dict.fromkeys(unit.split("-")[0] for unit in units):
+                game.remove_units([unit for unit in units if unit.startswith(color + "-")], position)
+        for unit in units if op == "units" else []:
             color, ship = unit.split("-")
             assert f"{PlayerHelper.blueprint_key(ship)}_parts" in game.getPlayerObjectFromColor(color), \
                 f"{color} has no {ship} blueprint"
         owner = game.gamestate["board"][position].get("owner")
-        for color in dict.fromkeys(unit.split("-")[0] for unit in units):
+        for color in dict.fromkeys(unit.split("-")[0] for unit in units if op == "units"):
             game.add_units([unit for unit in units if unit.startswith(color + "-")], position)
             if color != owner:
                 game.noteUnitEntry(color, position)
     elif op == "player":
         seat, changes = args
         game.gamestate["players"][seat].update(json.loads(changes))
-    else:
-        raise SystemExit("op must be tile, units or player")
+    elif op == "game":
+        game.gamestate.update(json.loads(args[0]))
+    elif op != "tile":
+        raise SystemExit("op must be tile, units, remove, player or game")
     game.update()
 
 
