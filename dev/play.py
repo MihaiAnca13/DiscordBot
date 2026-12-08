@@ -240,6 +240,9 @@ def press(session, seat, key):
     if len(matches) > 1 and not any(key == c for c in matches):  # a label: the newest live post wins
         newest = max((rec["id"] for rec, b in matches.values() if not b[2]), default=0)
         matches = {c: m for c, m in matches.items() if m[0]["id"] == newest and not m[1][2]}
+    if not matches and key.startswith("FCID"):  # a save with no log (e.g. a live game): press the id on a stub post
+        stub = asyncio.run(session.channel_of("channel").send(f"(stub post for {key})"))
+        matches = {key: ({"id": stub.id, "where": "channel", "private": None}, (key, key, False))}
     if len(matches) != 1:
         for rec, b in matches.values():
             print(f"  [{b[0]}] {b[1]}  in #{rec['id']}: {(rec['content'] or '')[:80]!r}")
