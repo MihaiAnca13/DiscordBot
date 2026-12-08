@@ -397,4 +397,28 @@ def faction_references(community_factions=True):
                          "- Home system Spiralis (#257). The printed #255 is taken, so the bot uses 257."])
     send_community_sheet(message, "spiral_board.png")
 
+    message = "\n".join(["# The Swarm",
+                         FactionData.starting_sector_line("swa", sectors),
+                         "- Start with the Orbital in the Nano Tech track, an Orbital and an Interceptor in the"
+                         " home sector, and 4 Colony Ships (one populates the Orbital).",
+                         "- **Larval Hive:** You may only place gold (Money) into Orbitals. Ships can only be built"
+                         " in sectors with an Orbital (one built in the same Build action counts). Orbital cost 3.",
+                         "- **Plague:** Up to 12 Interceptors, 6 Cruisers, 3 Dreadnoughts and 6 Starbases, with"
+                         " reduced capabilities, slots and cost. Minor Species cannot rescue Swarm build costs"
+                         " (text only: the bot does not apply Minor Species discounts).",
+                         "- **Swarm:** Move activations from a single action must be spent on different ships.",
+                         "- **Kill Em All:** Excess damage done to Swarm ships is applied to another ship of the"
+                         " same class.",
+                         "- **Gnats:** Interceptors cannot equip an upgrade that includes hull. After any regular"
+                         " action you may take one extra Build or Move activation that can only be spent on an"
+                         " Interceptor. 2 Swarm Interceptors count as one ship for pinning. Each Interceptor can"
+                         " destroy only one planet, regardless of guns or Neutron Bombs. An Interceptor can be"
+                         " sacrificed to reduce damage done to another ship in the same sector by 1.",
+                         "- Start with 2 Materials / 3 Science / 3 Money, standard trade (3:1). Four reputation"
+                         " slots: one Mixed, three Reputation only.",
+                         "- Activations: Explore 1, Research 1, Upgrade 2, Build 2, Move 3, Influence 2.",
+                         "- Home system Hive Cluster X-IV (#258). The printed #252 is taken, so the bot uses 258."
+                         " The printed ringed Money square is the Orbital's cube."])
+    send_community_sheet(message, "swarm_board.png")
+
     return references
