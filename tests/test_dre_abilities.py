@@ -102,7 +102,7 @@ def _build_ids(game, player, build="none"):
 
 
 def _build_game(make_game):
-    player = player_stats("dre", color="blue", military_tech=["plc"], ship_stock=[8, 4, 2, 4])
+    player = player_stats("dre", color="blue", military_tech=["plc"], ship_stock=[8, 4, 2, 4], materials=30)
     return make_game({"players": {"1": player},
                       "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0, "player_ships": []}}})
 

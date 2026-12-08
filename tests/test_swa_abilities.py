@@ -60,7 +60,7 @@ def test_a_later_orbital_takes_no_science_cube(make_game, run):
 
 
 def _build_game(make_game, ships, **player):
-    return make_game({"players": {"1": _swarm(nano_tech=["orb"], **player)},
+    return make_game({"players": {"1": _swarm(**{"nano_tech": ["orb"], "materials": 30, **player})},
                       "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0,
                                         "player_ships": list(ships)}}})
 
