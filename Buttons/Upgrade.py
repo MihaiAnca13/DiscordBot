@@ -232,7 +232,7 @@ class UpgradeButtons:
             view.add_item(Button(label="Save For Future Upgrade Action", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_saveDiscoveryPart"))
         await UpgradeButtons.showMenu(interaction, f"{interaction.user.mention}, "
-                                                   f"pick which part of your {ship} to replace or remove.", view)
+                                                   f"pick which part of your {Hive.ship_label(player, ship)} to replace or remove.", view)
 
     @staticmethod
     async def selectOldPart(game: GamestateHelper, player, interaction: discord.Interaction,
@@ -301,7 +301,7 @@ class UpgradeButtons:
         removal_note = "" if discTileUpgrade.startswith("tm") or spine_slot \
             else " Selecting 'Empty' removes an installed tile for free, revealing the printed blueprint part."
         await UpgradeButtons.showMenu(interaction, f"{interaction.user.mention}, replace "
-                                      f"{part_stats[oldPart]['name']} on your {ship} with which part?"
+                                      f"{part_stats[oldPart]['name']} on your {Hive.ship_label(player, ship)} with which part?"
                                       f"{removal_note}{slot_note}", view)
         if customID.endswith("_partsShown"):
             return
@@ -393,7 +393,7 @@ class UpgradeButtons:
         if not discTileUpgrade.startswith("tm"):
             player_helper.stats["upgradeUndo"] = undo
         player_helper.specifyDetailsOfAction(f"Replaced {oldName} with {part_stats[newPart]['name']}"
-                                             f" on their {ship.capitalize()}.")
+                                             f" on their {Hive.ship_label(player, ship).capitalize()}.")
         game.update_player(player_helper)
         drawing = DrawHelper(game.gamestate)
         image = await asyncio.to_thread(drawing.player_area, player_helper.stats)
@@ -444,7 +444,7 @@ class UpgradeButtons:
                 logging.getLogger(__name__).warning("Upgrade saved, but Discord could not delete its old menu",
                                                     exc_info=True)
         await interaction.channel.send(f"{player['player_name']} replaced {oldName} with {part_stats[newPart]['name']}"
-                                       f" on their {ship.capitalize()} which now looks like this:",
+                                       f" on their {Hive.ship_label(player, ship).capitalize()} which now looks like this:",
                                        file=await asyncio.to_thread(drawing.show_player_ship,
                                                                     image, ship, player_helper.stats["name"]))
         if hive_free:

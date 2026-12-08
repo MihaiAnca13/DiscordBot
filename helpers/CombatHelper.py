@@ -735,11 +735,16 @@ class Combat:
         return view
 
     @staticmethod
-    def getPopulationTargetView(colorOrAI: str, pos: str, cubes):
+    def getPopulationTargetView(game: GamestateHelper, colorOrAI: str, pos: str, cubes):
         view = View()
+        harvested = game.gamestate["board"][pos].get("harvestTypes", {})
         for count, cube in enumerate(cubes):
             advanced = "advanced " if "adv" in cube else ""
-            label = f"Hit {advanced}{cube.replace('adv', '')} population"
+            # a Harvested square holds another cube type than its printed colour
+            slots = [i + 1 for i, n in enumerate(game.gamestate["board"][pos][f"{cube}_pop"]) if n > 0]
+            nth = cubes[:count].count(cube)
+            actual = harvested.get(f"{cube}{slots[nth]}") if nth < len(slots) else None
+            label = f"Hit {actual or advanced + cube.replace('adv', '')} population"
             view.add_item(Button(label=label, style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{colorOrAI}_killPop_{pos}_{cube}_{count}"))
         return view
@@ -1447,7 +1452,7 @@ class Combat:
             if speed == 1000:
                 msg = (f"{interaction.user.name}, choose what population to hit"
                         f" with the die that rolled a {dieNum}.")
-                view = Combat.getPopulationTargetView(colorOrAI, pos, hittableShips)
+                view = Combat.getPopulationTargetView(game, colorOrAI, pos, hittableShips)
                 asyncio.create_task(interaction.channel.send(msg, view=view))
             else:
                 update = True
@@ -1816,7 +1821,7 @@ class Combat:
                             if speed == 1000:
                                 msg = (f"{interaction.user.name}, choose what population to hit"
                                        f" with the die that rolled a {dieNum}.")
-                                view = Combat.getPopulationTargetView(colorOrAI, pos, hittableShips)
+                                view = Combat.getPopulationTargetView(game, colorOrAI, pos, hittableShips)
                                 asyncio.create_task(interaction.channel.send(msg, view=view))
                             else:
                                 update = True
@@ -1911,7 +1916,7 @@ class Combat:
             for index, miss in enumerate(state["misses"]):
                 if miss[3] != "pink" and state["sixes"].get(miss[0]):
                     view.add_item(Button(
-                        label=f"Convert a {Combat.translateShipAbrToName(miss[0])} miss ({miss[2]} damage)",
+                        label=f"Convert a {Combat.shipLabel(game, color, miss[0])} miss ({miss[2]} damage)",
                         style=discord.ButtonStyle.green,
                         custom_id=f"FCID{color}_wolfPackConvert_{pos}_{index}"))
             view.add_item(Button(label="Save a Reroll", style=discord.ButtonStyle.blurple,
@@ -1932,7 +1937,7 @@ class Combat:
                 for index in rerollable:
                     miss = state["misses"][index]
                     view.add_item(Button(
-                        label=f"Reroll a {Combat.translateShipAbrToName(miss[0])} miss",
+                        label=f"Reroll a {Combat.shipLabel(game, color, miss[0])} miss",
                         style=discord.ButtonStyle.green,
                         custom_id=f"FCID{color}_wolfPackReroll_{pos}_{index}"))
                 view.add_item(Button(label="Decline", style=discord.ButtonStyle.red,
@@ -2010,7 +2015,7 @@ class Combat:
             save()
             await interaction.channel.send(
                 f"{player['player_name']} used Wolf Pack: the"
-                f" {Combat.translateShipAbrToName(pool)} miss counts as a"
+                f" {Combat.shipLabel(game, color, pool)} miss counts as a"
                 f" {Combat.die_face(interaction, miss[3], 6)}, so it hits.")
             await targets_for(6, 0, miss[2], miss[3], miss[5], miss[6], miss[7])
         elif kind == "wolfPackSave":
@@ -2042,7 +2047,7 @@ class Combat:
             save()
             await interaction.channel.send(
                 f"{player['player_name']} used Wolf Pack to reroll the"
-                f" {Combat.translateShipAbrToName(miss[0])} miss:"
+                f" {Combat.shipLabel(game, color, miss[0])} miss:"
                 f" {Combat.die_face(interaction, miss[3], roll)}.")
             await targets_for(roll, miss[4], damage, miss[3], miss[5], miss[6], miss[7])
         elif kind == "wolfPackTarget":
@@ -2195,7 +2200,7 @@ class Combat:
             if hittableShips and speed == 1000:
                 await interaction.channel.send(
                     f"{interaction.user.name}, choose what population to hit with the die that rolled a {dieNum}.",
-                    view=Combat.getPopulationTargetView(colorOrAI, pos, hittableShips))
+                    view=Combat.getPopulationTargetView(game, colorOrAI, pos, hittableShips))
             elif hittableShips:
                 nineLives = Combat.nine_lives_target(game, pos, colorOrAI, hittableShips)
                 if (dieColor != "pink" and nineLives
@@ -2322,7 +2327,7 @@ class Combat:
                 await interaction.channel.send(
                     f"{interaction.user.name}, choose what population to hit"
                     f" with the die that rolled a {dieNum}.",
-                    view=Combat.getPopulationTargetView(roller, pos, hittable))
+                    view=Combat.getPopulationTargetView(game, roller, pos, hittable))
         elif hittable:
             nineLives = Combat.nine_lives_target(game, pos, roller, hittable)
             if nineLives:
@@ -3679,7 +3684,7 @@ class Combat:
         view.add_item(Button(label="Take the hit", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{owner}_gnatsSacrifice_{pos}_no_{token}"))
         player = game.getPlayerObjectFromColor(owner)
-        hit_ship = Combat.translateShipAbrToName(buttonID.split("_")[3].split(":")[0]).capitalize()
+        hit_ship = Combat.shipLabel(game, owner, buttonID.split("_")[3].split(":")[0]).capitalize()
         await interaction.channel.send(f"{player['player_name']}, Gnats: sacrifice an Interceptor to reduce the"
                                        f" damage of this hit on your {hit_ship} by 1?",
                                        view=view)
@@ -3791,9 +3796,9 @@ class Combat:
             damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
                 msg = (f"{interaction.user.mention} dealt {damage_value} damage to a"
-                       f" {Combat.translateShipAbrToName(shipType)}{suffix} with a die that rolled a {str(dieNum)}. ")
+                       f" {Combat.shipLabel(game, shipOwner, shipType)}{suffix} with a die that rolled a {str(dieNum)}. ")
             else:
-                msg = (f"The AI dealt {damage_value} damage to a {Combat.translateShipAbrToName(shipType)}{suffix}"
+                msg = (f"The AI dealt {damage_value} damage to a {Combat.shipLabel(game, shipOwner, shipType)}{suffix}"
                        f" with a die that rolled a {str(dieNum)}. ")
             if shipModel.hull >= damage:
                 msg += f"The damaged ship has {shipModel.hull - damage + 1}/{shipModel.hull + 1} hp left. "
@@ -3826,10 +3831,10 @@ class Combat:
                     msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "
                 if colorOrAI != "ai":
                     msg += (f"\n{interaction.user.mention} destroyed the"
-                            f" {Combat.translateShipAbrToName(shipType)}{suffix}"
+                            f" {Combat.shipLabel(game, shipOwner, shipType)}{suffix}"
                             " due to the damage exceeding the ships hull.")
                 else:
-                    msg += (f"The AI destroyed the {Combat.translateShipAbrToName(shipType)}{suffix}"
+                    msg += (f"The AI destroyed the {Combat.shipLabel(game, shipOwner, shipType)}{suffix}"
                             " due to the damage exceeding the ships hull.")
         if reports is None:
             await Combat.sendCombatReports(interaction.channel, [msg], game)

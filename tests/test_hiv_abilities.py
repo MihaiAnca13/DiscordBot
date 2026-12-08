@@ -146,6 +146,8 @@ def test_free_queen_upgrade_swaps_only_open_slots_once(start_game, run, press):
     ids = [c.custom_id for _c, kw in channel.sent for c in getattr(kw.get("view"), "children", [])]
     assert any("starbase" in i.lower() or "sb" in i for i in ids)
     assert not any(i.endswith("_Interceptor") or i.endswith("_Cruiser") for i in ids)
+    inter = press(channel, 1, "FCIDblue_upgradeShip_1_starbase_hiveq")
+    assert "part of your Queen" in inter.message.edited["content"]
 
 
 def test_setup_gives_the_hive_its_queen_and_colony_pools(start_game):
@@ -217,3 +219,29 @@ def test_trophy_is_announced_and_queen_is_named(start_game, run):
     assert "takes the Hive trophy: +2 VP" in " ".join(str(m) for m in channel.sent)
     assert Hive.ship_label(game.get_player(1), "starbase") == "Queen"
     assert Hive.ship_label(game.get_player(2), "starbase") == "starbase"
+
+
+def test_bombing_a_harvested_square_names_and_returns_its_real_cube(start_game, run):
+    game, _ = hive_game(start_game)
+    tile = game.gamestate["board"]["201"]
+    tile.update(owner="red", money_pop=[1, 0, 0], harvestTypes={"money1": "science"})
+    blue = game.get_player(1)
+    label = Combat.getPopulationTargetView(game, "blue", "201", ["money"]).children[0].label
+    assert label == "Hit science population"
+    run(Combat.killPop(game, "killPop_201_money_0", FakeInteraction(), blue))
+    state = reload(game)
+    assert state.get_player(2)["graveYard"] == ["science_pop"]
+    assert "money1" not in state.gamestate["board"]["201"]["harvestTypes"]
+
+
+def test_a_standard_faction_still_builds_a_starbase(start_game, press):
+    game, channel = start_game(factions=["hyd", "hiv"])
+    p = game.gamestate["players"]["1"]
+    p["materials"] = 20
+    p["ship_stock"][3] = 4
+    home = p["owned_tiles"][0]
+    game.update()
+    press(channel, 1, f"FCIDblue_finishSpendForBuild_blue-sb_{home}_16_%d_%d" % (p["science"], p["money"]))
+    state = reload(game)
+    assert "blue-sb" in state.gamestate["board"][home]["player_ships"]
+    assert state.get_player(1)["materials"] == 16
