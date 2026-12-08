@@ -1204,10 +1204,11 @@ class DrawHelper:
             context.paste(harvestShip, (referenceX+145+ 90 * (player["colony_ships"] + i), 155), harvestShip)
         if FactionData.has(player, "harvest"):
             emblem = self.use_resized_image("images/resources/components/layouts/factionImages/hive_image.png",
-                                            (50, 50))
-            context.paste(emblem, (280, 215), mask=emblem)
-            ImageDraw.Draw(context).text((340, 220), f"Harvests: {Hive.harvest_vp(player)}/{Hive.MAX_HARVEST_SCORE}",
-                                         fill="white", font=ImageFont.truetype("images/resources/arial.ttf", size=30),
+                                            (44, 44))
+            # beside the RESOURCES title: the row under the colony ships has no free space
+            context.paste(emblem, (505, 276), mask=emblem)
+            ImageDraw.Draw(context).text((555, 282), f"Harvests: {Hive.harvest_vp(player)}/{Hive.MAX_HARVEST_SCORE}",
+                                         fill="white", font=ImageFont.truetype("images/resources/arial.ttf", size=26),
                                          stroke_width=1, stroke_fill="black")
 
 
