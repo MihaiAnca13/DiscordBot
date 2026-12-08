@@ -7,7 +7,7 @@ import json
 import os
 from discord.ui import View, Button
 
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.ImageCache import ImageCacheHelper
 from helpers.PlayerHelper import PlayerHelper
 from helpers.ShipHelper import PlayerShip, ship_damage_slots
@@ -461,8 +461,11 @@ class DrawHelper:
                             tile_image.paste(pop_image, (int(345 / 1024 * mult * coords[0] - int(18 * mult)),
                                                          int(345 / 1024 * mult * coords[1] - int(18 * mult))),
                                              mask=pop_image)
-                            if "money" in resource_type or "science" in resource_type or "material" in resource_type:
-                                resource_type2 = resource_type.replace("adv", "") + "_Alone"
+                            # a Hive Harvest can put any cube type on any square
+                            cube_type = tile.get("harvestTypes", {}).get(f"{resource_type}{x + 1}",
+                                                                         resource_type.replace("adv", ""))
+                            if cube_type in ("money", "science", "material"):
+                                resource_type2 = cube_type + "_Alone"
                                 pop_path = f"images/resources/components/resourcesymbols/{resource_type2}.png"
                                 pop_image = self.use_image(pop_path)
                                 tile_image.paste(pop_image, (int(345 / 1024 * mult * coords[0] - int(13 * mult)),
@@ -1192,6 +1195,18 @@ class DrawHelper:
 
         for i in range(player["colony_ships"]):
             context.paste(colonyShip, (referenceX+145+ 90 * i, 155), colonyShip)
+        # the Hive's Harvest-only colony ships are drawn red after the normal ones
+        red, green, blue, alpha = colonyShip.split()
+        harvestShip = Image.merge("RGBA", (red, green.point(lambda v: v // 3), blue.point(lambda v: v // 3), alpha))
+        for i in range(player.get("harvest_colony_ships", 0)):
+            context.paste(harvestShip, (referenceX+145+ 90 * (player["colony_ships"] + i), 155), harvestShip)
+        if FactionData.has(player, "harvest"):
+            emblem = self.use_resized_image("images/resources/components/layouts/factionImages/hive_image.png",
+                                            (50, 50))
+            context.paste(emblem, (280, 215), mask=emblem)
+            ImageDraw.Draw(context).text((340, 220), f"Harvests: {Hive.harvest_vp(player)}/{Hive.MAX_HARVEST_SCORE}",
+                                         fill="white", font=ImageFont.truetype("images/resources/arial.ttf", size=30),
+                                         stroke_width=1, stroke_fill="black")
 
 
         
@@ -1361,6 +1376,10 @@ class DrawHelper:
             alliance_image = self.use_resized_image(alliance_path, (120, 120))
             context.paste(alliance_image, (allianceX, 600), mask=alliance_image)
             allianceX += 130
+        if self.gamestate.get("queenTrophy") == player["color"]:
+            trophy = self.use_resized_image("images/resources/components/all_boards/hive_trophy.png", (120, 120))
+            context.paste(trophy, (allianceX, 600))
+            allianceX += 130
 
         faction = FactionData.artwork_name(player["name"])
         ships = ["int", "cru", "drd", "sb","orb"]
@@ -1444,7 +1463,9 @@ class DrawHelper:
                 ship_image = self.use_resized_image(filepath, (120, 120))
                 if ship == "drd":
                     ship_image = ship_image.rotate(270,expand=True)
-                for shipCounter in range(player["ship_stock"][counter]):
+                # the Queen's slots fill the Starbase stock spot
+                for shipCounter in range(0 if ship == "sb" and FactionData.has(player, "queen")
+                                         else player["ship_stock"][counter]):
                     mod = 0
                     if ship == "drd" or ship =="sb":
                         mod = 161
@@ -1488,7 +1509,7 @@ class DrawHelper:
                     # Keep sources below the header, in a labelled column beside the blueprints.
                     muon_column = ["interceptor", "cruiser", "dreadnought", "starbase", "orbital"].index(shipType)
                     part_image = part_image.resize((64, 64))
-                    scaled_x = 4600 + 80 * muon_column
+                    scaled_x = (4640 if FactionData.has(player, "queen") else 4600) + 80 * muon_column
                     scaled_y = 180 + muon_count * 68
                     if muon_count == 0:
                         text_drawable_image.text((scaled_x, 145), ships[muon_column].upper(), color, font=font)
@@ -1620,6 +1641,7 @@ class DrawHelper:
             if count < len(tech_vp):
                 points += tech_vp[count]
         points += self.centre_bonus(player)
+        points += Hive.harvest_vp(player) + Hive.trophy_vp(self.gamestate, player)
         if "disc_tiles_for_points" in player:
             points += player["disc_tiles_for_points"] * 2
         points += vp.get("discovery_part_vp", 0) * PlayerHelper.installed_discovery_part_count(player)
@@ -1967,7 +1989,9 @@ class DrawHelper:
         return file
 
     def show_player_ship(self, player_area, ship, factionName):
-        player_area = player_area.crop((2250, 70, 3900+424+250, 470))
+        # the Hive's 9-slot Queen blueprint is wider and taller than a standard Starbase
+        queen = FactionData.has({"name": factionName}, "queen")
+        player_area = player_area.crop((2250, 70, 4700 if queen else 3900+424+250, 520 if queen else 470))
         if "intercept" in ship:
             player_area = player_area.crop((0, 0, 424, 400))
         if "cru" in ship:
@@ -1975,7 +1999,7 @@ class DrawHelper:
         if "dread" in ship:
             player_area = player_area.crop((1100, 0, 1100+561,400))
         if "starbase" in ship or "orb" in ship:
-            player_area = player_area.crop((1800, 0, 1800+424+100, 400))
+            player_area = player_area.crop((1800, 0, 1800+424+100+(100 if queen else 0), 450 if queen else 400))
         byteData = BytesIO()
         player_area.save(byteData, format="WEBP")
         byteData.seek(0)

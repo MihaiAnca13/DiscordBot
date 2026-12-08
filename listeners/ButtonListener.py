@@ -12,6 +12,7 @@ from Buttons.Draft import DraftButtons
 from Buttons.Explore import ExploreButtons
 from Buttons.FactionSheet import FactionSheet
 from Buttons.Harvester import HarvesterButtons
+from Buttons.Hive import HiveButtons
 from Buttons.Influence import InfluenceButtons
 from Buttons.Move import MoveButtons
 from Buttons.Population import PopulationButtons
@@ -47,7 +48,8 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives", "gnatsSacrifice",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
-                  "finishSetupResources", "placeHarvester", "harvesterResource")
+                  "finishSetupResources", "placeHarvester", "harvesterResource",
+                  "hiveLock", "hiveUnlock")
 
 
 async def acknowledge(interaction):
@@ -458,6 +460,30 @@ class ButtonListener(commands.Cog):
             await Combat.phaseModuleDone(game, customID, interaction)
         elif customID.startswith("phaseModuleNone"):
             await Combat.phaseModuleDone(game, customID, interaction, True)
+        elif customID.startswith("hiveConvertShip"):
+            await BuildButtons.hiveConvertShip(game, player, interaction, customID, player_helper)
+        elif customID.startswith("hiveConvert"):
+            await BuildButtons.hiveConvert(game, player, interaction, customID)
+        elif customID == "hiveHarvest":
+            await HiveButtons.startHarvest(game, player, interaction)
+        elif customID.startswith("hiveHarvestSector"):
+            await HiveButtons.harvestSector(game, player, interaction, customID)
+        elif customID.startswith("hiveHarvestDone"):
+            await HiveButtons.finishHarvest(game, player, interaction)
+        elif customID.startswith("hiveMenu"):
+            await HiveButtons.backToMenu(game, player, interaction, customID)
+        elif customID.startswith("hiveSquare"):
+            await HiveButtons.chooseSquare(game, player, interaction, customID)
+        elif customID.startswith("hivePut"):
+            await HiveButtons.put(game, player, interaction, customID)
+        elif customID.startswith("hiveUnlockMenu"):
+            await HiveButtons.unlockMenu(game, player, interaction, customID)
+        elif customID.startswith("hiveUnlock"):
+            await HiveButtons.unlock(game, player, interaction, customID)
+        elif customID.startswith("hiveUpgrade"):
+            await HiveButtons.upgrade(game, player, interaction)
+        elif customID.startswith("hiveLock"):
+            await HiveButtons.lock(game, player, interaction, customID)
         elif customID.startswith("startPopDrop"):
             await PopulationButtons.startPopDrop(game, player, interaction)
         elif customID.startswith("declinePopDrop"):

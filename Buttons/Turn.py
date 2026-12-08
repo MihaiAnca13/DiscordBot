@@ -7,7 +7,7 @@ from Buttons.Harvester import HarvesterButtons
 from Buttons.Population import PopulationButtons
 from Buttons.Pulsar import PulsarButtons
 from helpers.EmojiHelper import Emoji
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.GamestateHelper import GamestateHelper
 from helpers.PlayerHelper import PlayerHelper
 from helpers.Turtugan import Harvester
@@ -114,6 +114,8 @@ class TurnButtons:
             if "minor_species" in game.gamestate and len(game.gamestate["minor_species"]) > 0:
                 view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
                                     custom_id=f"startMinorRelations"))
+            if any(Hive.has_queen(other) for other in game.gamestate["players"].values()):
+                view.add_item(Button(label="Hive: Harvest", style=discord.ButtonStyle.gray, custom_id="hiveHarvest"))
             view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
             asyncio.create_task(interaction.channel.send(msg + ".", view=view))
         userN = interaction.user.display_name

@@ -6,11 +6,12 @@ import random
 import aiohttp
 import discord
 from discord.ui import View, Button
+from Buttons.Hive import HiveButtons
 from Buttons.Influence import InfluenceButtons
 from Buttons.Population import PopulationButtons
 from Buttons.Reputation import ReputationButtons
 from Buttons.Upgrade import UpgradeButtons
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
@@ -580,6 +581,7 @@ class Combat:
         """The computer total with the parts that make it up, and why Pounce is missing."""
         solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
         pounce = Combat.pounce_hit(game, pos, colorOrAI, speed)
+        hive = Hive.mind_bonus(game, pos, colorOrAI, shipModel.ship_type) if shipModel is not None else 0
         msg = f"\nThis ship type has a +{computer} computer"
         parts = []
         if shipModel is None:
@@ -594,11 +596,11 @@ class Combat:
             if shipModel.base_computer:
                 label = FactionData.of(shipModel.player).get("offboard_computer_label", "off-board")
                 parts.append(f"+{shipModel.base_computer} {label}")
-            phase = computer - shipModel.computer - solitary - pounce
+            phase = computer - shipModel.computer - solitary - pounce - hive
             if phase:
                 parts.append(f"+{phase} Phase Module")
         parts += [f"+{value} from {name}" for name, value in
-                  (("Solitary Hunter", solitary), ("Pounce", pounce)) if value]
+                  (("Solitary Hunter", solitary), ("Pounce", pounce), ("Hive Mind", hive)) if value]
         if parts:
             msg += ": " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0])
         msg += "."
@@ -789,6 +791,7 @@ class Combat:
                 if opponent != "ai":
                     shieldVal += Combat.phase_mode(
                         game, opponent, pos, Combat.translateShipAbrToName(ship[1])).get("shield", 0)
+                    shieldVal += Hive.queen_shield(game, pos, opponent, ship[1])
                 if ignore_shields:
                     shieldVal = 0
                 bonus = bloodlust + (opponent != "ai" and FactionData.has(
@@ -946,6 +949,7 @@ class Combat:
 
         await interaction.channel.send("The stalemate destroyed the attacking ships."
                                        + (f" Call To Arms gained {gained} materials." if gained else ""))
+        await HiveButtons.offerLocks(game, interaction.channel)
         await Combat.checkCombatEnd(game, interaction, pos, old_length)
 
     @staticmethod
@@ -1554,7 +1558,8 @@ class Combat:
                 phase = Combat.phase_mode(game, colorOrAI, pos, Combat.translateShipAbrToName(rollerType))
                 computerVal = (shipModel.computer + phase.get("comp", 0)
                                + Combat.solitary_hunter_bonus(game, pos, colorOrAI)
-                               + Combat.pounce_hit(game, pos, colorOrAI, speed))
+                               + Combat.pounce_hit(game, pos, colorOrAI, speed)
+                               + Hive.mind_bonus(game, pos, colorOrAI, rollerType))
                 ignoreShields = bool(phase.get("ignore"))
                 dice = shipModel.dice
                 sources = shipModel.dice_sources
@@ -2728,8 +2733,10 @@ class Combat:
         player_ships = tile_map[pos]["player_ships"][:]
         # fixed before any ship leaves, or the last Hegemony ship gains +1 and stays behind
         solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
+        player = game.get_player_from_color(colorOrAI)
+        queen = FactionData.has(game.gamestate["players"].get(player), "queen")  # the Queen retreats like a ship
         for ship in player_ships:
-            if colorOrAI in ship and "orb" not in ship and "mon" not in ship and "sb" not in ship:
+            if colorOrAI in ship and "orb" not in ship and "mon" not in ship and ("sb" not in ship or queen):
                 shiptype = ship.split("-")[1]
                 player = game.get_player_from_color(colorOrAI)
                 shipM = PlayerShip(game.gamestate["players"][player], shiptype, pos)
@@ -2759,7 +2766,8 @@ class Combat:
     def has_retreatable_ship(game: GamestateHelper, pos: str, color: str, speed):
         ships = game.gamestate["board"][pos].get("player_ships", [])
         for ship_speed, unit_type, _count in Combat.getCombatantShipsBySpeed(game, color, ships, pos):
-            if ship_speed == int(speed) and unit_type != "sb":
+            if ship_speed == int(speed) and (unit_type != "sb"
+                                             or FactionData.has(game.getPlayerObjectFromColor(color), "queen")):
                 return True
         return False
 
@@ -3749,6 +3757,7 @@ class Combat:
                 if gained:
                     owner = game.getPlayerObjectFromColor(shipOwner)
                     msg += f" Call To Arms: {owner['player_name']} gained {gained} materials. "
+                await HiveButtons.offerLocks(game, interaction.channel)
                 if colorOrAI != "ai":
                     msg += (f"{interaction.user.name} destroyed the"
                             f" {Combat.translateShipAbrToName(shipType)}{suffix}"

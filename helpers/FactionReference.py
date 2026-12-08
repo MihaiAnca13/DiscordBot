@@ -421,4 +421,33 @@ def faction_references(community_factions=True):
                          " The printed ringed Money square is the Orbital's cube."])
     send_community_sheet(message, "swarm_board.png")
 
+    message = "\n".join(["# The Hive",
+                         FactionData.starting_sector_line("hiv", sectors),
+                         "- Start with Neutron Bombs in the Military Tech track, and the Queen instead of an"
+                         " Interceptor. No Starbases. Interceptors have 1 less slot; Cruisers and Dreadnoughts"
+                         " cost 1 more.",
+                         "- **Queen:** You are only ever allowed 1 Queen. She is the \"biggest\" ship (a Starbase"
+                         " with initiative 0 and hull 0 that can move and retreat) and is worth 3 Battle Rep tiles."
+                         " She starts with 4 slots (3 parts and 1 open); the other 5 are Locked. Each unique sector"
+                         " Harvested unlocks 1 Locked slot of your choice (Max 9 slots; Max Harvest Score 5)."
+                         " She gets a -1 Shield for each other Hive ship present.",
+                         "- **Queen killed:** Reduce your Harvest Score by 1 and put a Locked tile over ANY Queen"
+                         " slot. You may convert a ship into a Queen by paying the difference between its cost and"
+                         " 10 Materials; this takes a full Build action (Build menu: \"Queen (convert)\").",
+                         "- **Harvest:** At the end of the Combat Phase, press Harvest for a sector your Queen is in"
+                         " and you control (unless previously harvested). Place or replace any cube type on any"
+                         " square you could normally populate, each using a Colony Ship (normal or Harvest-only)."
+                         " Grants 1 Upgrade activation for the Queen. The sector keeps a Harvest marker and is"
+                         " worth +1 VP for each unique sector harvested.",
+                         "- **Symbiotes:** When a ship moves as part of a Move action, a smaller unpinned ship may"
+                         " be teleported from the same start to the same end sector (Symbiote button after the move).",
+                         "- **Hive Mind:** Each ship gets +1 to Hit for each larger Hive ship class present"
+                         " (Interceptor < Cruiser < Dreadnought < Queen).",
+                         "- **Trophy:** The last player to kill a Queen gets a Bonus 2 VPs.",
+                         "- Start with 3 Materials / 3 Science / 2 Money, 2 Colony Ships plus 2 Harvest-only"
+                         " Colony Ships. Four reputation slots (the first may hold an Ambassador).",
+                         "- The board prints home sector 227 (LV-426); the bot uses the free sector 239"
+                         " (227 is the Terran Republic home)."])
+    send_community_sheet(message, "hive_board.png")
+
     return references

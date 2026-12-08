@@ -6373,6 +6373,87 @@
     "warp": 0,
     "type": "home"
   },
+  "239": {
+    "owner": 0,
+    "name": "LV-426",
+    "number_snap": [
+      710,
+      280
+    ],
+    "ring": 2,
+    "disctile": 0,
+    "player_ships": [],
+    "money_pop": [
+      1
+    ],
+    "money1_snap": [
+      795,
+      692
+    ],
+    "money2_snap": [],
+    "moneyadv_pop": [],
+    "moneyadv1_snap": [],
+    "moneyadv2_snap": [],
+    "science_pop": [],
+    "science1_snap": [],
+    "science2_snap": [],
+    "scienceadv_pop": [
+      0
+    ],
+    "scienceadv1_snap": [
+      630,
+      109
+    ],
+    "scienceadv2_snap": [],
+    "material_pop": [
+      1
+    ],
+    "material1_snap": [
+      205,
+      224
+    ],
+    "material2_snap": [],
+    "materialadv_pop": [
+      0
+    ],
+    "materialadv1_snap": [
+      205,
+      339
+    ],
+    "materialadv2_snap": [],
+    "neutral_pop": [],
+    "neutral1_snap": [],
+    "neutral2_snap": [],
+    "neutraladv_pop": [],
+    "neutraladv1_snap": [],
+    "neutraladv2_snap": [],
+    "int_snap": [420, 132],
+    "cru_snap": [844, 516],
+    "drd_snap": [404, 788],
+    "sb_snap": [268, 620],
+    "mon_snap": [612, 724],
+    "orb_snap": [
+      770,
+      150
+    ],
+    "ai_snap": [
+      512,
+      300
+    ],
+    "wormholes": [
+      0,
+      1,
+      3,
+      4
+    ],
+    "vp": 3,
+    "artifact": 1,
+    "ancient": 0,
+    "guardian": 0,
+    "gcds": 0,
+    "warp": 0,
+    "type": "home"
+  },
   "244": {
     "owner": 0,
     "name": "Artemis VII",
