@@ -1346,6 +1346,8 @@ class Combat:
         update = False
         reports = []
         for ship in ships:
+            if not Combat.salvoStillRunning(game, pos, speed, colorOrAI):
+                break  # an earlier ship type in this salvo already ended the battle
             if ship[0] == speed or int(ship[0]+99) == speed:
                 unitType = ship[1].split("-")[1]
                 advanced = game.gamestate["advanced_ai"]
@@ -1568,6 +1570,8 @@ class Combat:
         counter = 0
         deferred_nine_lives = set()
         for ship in ships:
+            if not Combat.salvoStillRunning(game, pos, speed, colorOrAI):
+                break  # an earlier ship type in this salvo already ended the battle
             if ship[0] == speed or speed == (ship[0]+99) or speed == 1000:
                 name = game.getPlayerObjectFromColor(colorOrAI)["player_name"]
                 player = game.get_player_from_color(colorOrAI)
@@ -2571,6 +2575,16 @@ class Combat:
         tile = game.gamestate["board"][pos]
         present = set(Combat.findPlayersInTile(game, pos))
         return all(present.intersection(Combat.sideOf(tile.get(side))) for side in ("attacker", "defender"))
+
+    @staticmethod
+    def salvoStillRunning(game: GamestateHelper, pos: str, speed: int, colorOrAI: str):
+        """Whether this salvo may go on to its next ship type. The earlier types' hits
+        resolve inside the same salvo, so they may have ended the battle or its pairing."""
+        if speed == 1000:  # population bombing has no pairing
+            return True
+        tile = game.gamestate["board"][pos]
+        return (len(Combat.currentPairing(game, pos)) == 2
+                and [tile.get("currentSpeed"), tile.get("currentRoller")] == [speed, colorOrAI])
 
     @staticmethod
     async def refreshCombatPrompt(game: GamestateHelper, pos: str, channel, restart: bool = False):
