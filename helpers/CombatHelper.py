@@ -3622,14 +3622,15 @@ class Combat:
     @staticmethod
     async def checkCombatEnd(game: GamestateHelper, interaction: discord.Interaction, pos: str, oldLength: int):
         if (Carapace.has_pending_missiles(game, pos)
-                or Combat.has_pending_nine_lives(game, pos)):
+                or Combat.has_pending_nine_lives(game, pos)
+                or game.gamestate["board"][pos].get("gnatsPending")):
             # let the pending defender choice resolve before a pairing can end the battle
             return True
         players = Combat.findPlayersInTile(game, pos)
         if len(Combat.findSidesInTile(game, pos)) < 2 or Combat.isDracoAgainstAncients(game, pos):
             await Combat.declareAWinner(game, interaction, pos)
             return True
-        elif oldLength != len(players):
+        elif oldLength != len(players) or not Combat.pairingStillPresent(game, pos):
             tile = game.gamestate["board"][pos]
             if not Combat.pairingStillPresent(game, pos):
                 # The pairing that just ended repairs at the end of its last round.
@@ -3757,6 +3758,7 @@ class Combat:
         dieDam = dieDam.rstrip("!")
         deferEnd = deferEnd or buttonID.endswith("_defer")
         tile = game.gamestate["board"][pos]
+        gnats_decided = tile.pop("gnatsDecided", False)
         if not Combat.hitTargetPresent(game, pos, target):
             if not button:
                 return
@@ -3782,14 +3784,19 @@ class Combat:
                 game.setUnresolvedHits(max(0, tile.get("unresolvedHits", 0) - 1), pos)
                 await interaction.message.delete()
                 await interaction.channel.send("This hit has no remaining eligible targets; no additional ship was destroyed.")
-                if not tile.get("unresolvedHits", 0) and len(Combat.findSidesInTile(game, pos)) >= 2:
-                    await Combat.promptNextSpeed(game, pos, interaction.channel, True)
+                if not tile.get("unresolvedHits", 0):
+                    if gnats_decided and await Combat.checkCombatEnd(
+                            game, interaction, pos, len(Combat.findPlayersInTile(game, pos))):
+                        return
+                    if len(Combat.findSidesInTile(game, pos)) >= 2:
+                        await Combat.promptNextSpeed(game, pos, interaction.channel, True)
             return
         shipType = ship.split("-")[1]
         shipOwner = ship.split("-")[0]
-        gnats_decided = tile.pop("gnatsDecided", False)
         if (not gnats_decided and int(dieDam) > 0
                 and Combat.gnat_sacrifice_target(game, pos, shipOwner, target)):
+            if deferEnd and not buttonID.endswith("_defer"):
+                buttonID += "_defer"
             await Combat.offerGnatSacrifice(game, interaction, pos, shipOwner, buttonID, button)
             return
         suffix, _emoji = Combat.getCombatantTag(game, pos, shipOwner)
@@ -3865,7 +3872,8 @@ class Combat:
                 playersAfter = len(Combat.findPlayersInTile(game, pos))
                 if await Combat.offerPendingWolfPack(game, pos, interaction):
                     return
-                if deferEnd and oldLength != playersAfter:
+                if deferEnd and (oldLength != playersAfter or not Combat.pairingStillPresent(game, pos)
+                                 or len(Combat.findSidesInTile(game, pos)) < 2):
                     await Combat.checkCombatEnd(game, interaction, pos, oldLength)
                 elif oldLength == playersAfter:
                     await Combat.promptNextSpeed(game, pos, interaction.channel, True)
