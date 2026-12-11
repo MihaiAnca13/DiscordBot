@@ -48,8 +48,7 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives", "gnatsSacrifice",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
-                  "finishSetupResources", "placeHarvester", "harvesterResource",
-                  "hiveLock", "hiveUnlock")
+                  "finishSetupResources", "placeHarvester", "harvesterResource")
 
 
 async def acknowledge(interaction):
@@ -466,6 +465,8 @@ class ButtonListener(commands.Cog):
             await BuildButtons.hiveConvert(game, player, interaction, customID)
         elif customID == "hiveHarvest":
             await HiveButtons.startHarvest(game, player, interaction)
+        elif customID == "hiveRestartHarvest":
+            await HiveButtons.restartHarvest(game, player, interaction)
         elif customID.startswith("hiveHarvestSector"):
             await HiveButtons.harvestSector(game, player, interaction, customID)
         elif customID.startswith("hiveHarvestDone"):

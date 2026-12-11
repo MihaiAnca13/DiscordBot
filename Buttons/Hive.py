@@ -1,5 +1,6 @@
 """The Hive's Harvest and Queen slots: unlocking after a Harvest, and locking after a Queen dies."""
 import asyncio
+import copy
 import json
 
 import discord
@@ -38,7 +39,7 @@ class HiveButtons:
         view = View()
         empty, full = HiveButtons.squares(game, player, tile)
         choices = [("Place", square) for square in empty] + [("Replace", square) for square in full]
-        for verb, square in (choices[:21] if Hive.harvest_ships(player) else []):  # 3 more buttons follow
+        for verb, square in (choices[:21] if Hive.harvest_ships(player) else []):  # 4 more buttons follow
             name, index = square.rsplit("_", 1)
             view.add_item(Button(label=f"{verb}: {HiveButtons.square_label(name, index)}",
                                  style=discord.ButtonStyle.blurple,
@@ -49,6 +50,9 @@ class HiveButtons:
         if player.get("hiveUpgradeAvailable"):
             view.add_item(Button(label="Queen Upgrade (free)", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_hiveUpgrade"))
+        if player.get("hiveHarvestUndo"):
+            view.add_item(Button(label="Restart Harvest", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
         view.add_item(Button(label="Done Harvesting", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_hiveHarvestDone"))
         content = (f"{player['player_name']}, Harvest in {game.get_tile_label(tile)}: place or replace cubes"
@@ -60,6 +64,10 @@ class HiveButtons:
     async def startHarvest(game: GamestateHelper, player, interaction: discord.Interaction):
         if not Hive.has_queen(player):
             await interaction.followup.send("Only the Hive can Harvest.", ephemeral=True)
+            return
+        if player.get("hiveHarvest"):
+            content, view = HiveButtons.harvest_menu(game, player, player["hiveHarvest"])
+            await interaction.channel.send(content, view=view)
             return
         await HiveButtons.offerLocks(game, interaction.channel)
         sectors = Hive.harvest_sectors(game, player)
@@ -76,9 +84,18 @@ class HiveButtons:
     @staticmethod
     async def harvestSector(game: GamestateHelper, player, interaction: discord.Interaction, buttonID: str):
         tile = buttonID.split("_")[1]
+        if player.get("hiveHarvest"):
+            await interaction.followup.send("You are already Harvesting; finish or restart that Harvest first.",
+                                            ephemeral=True)
+            return
         if tile not in Hive.harvest_sectors(game, player):
             await interaction.followup.send("That sector cannot be Harvested.", ephemeral=True)
             return
+        # Restart Harvest restores this snapshot, undoing the sector, cubes, unlock and Queen upgrade.
+        player["hiveHarvestUndo"] = {
+            "player": copy.deepcopy({k: v for k, v in player.items() if k != "hiveHarvestUndo"}),
+            "tile": copy.deepcopy(game.gamestate["board"][tile]),
+        }
         game.gamestate["board"][tile]["harvested"] = player["color"]  # the marker stays after the Queen dies
         if player.get("harvestScore", 0) < Hive.MAX_HARVEST_SCORE:
             player["harvestScore"] = player.get("harvestScore", 0) + 1
@@ -170,10 +187,16 @@ class HiveButtons:
         if not player.get("hiveUnlockPending") or not Hive.locked_slots(player):
             await interaction.followup.send("You have no Locked Queen slot to open.", ephemeral=True)
             return
+        tile = buttonID.split("_")[1]
         view = View()
         for index in Hive.locked_slots(player):
             view.add_item(Button(label=f"Slot {index + 1}", style=discord.ButtonStyle.blurple,
-                                 custom_id=f"FCID{player['color']}_hiveUnlock_{index}_{buttonID.split('_')[1]}"))
+                                 custom_id=f"FCID{player['color']}_hiveUnlock_{index}_{tile}"))
+        view.add_item(Button(label="Back", style=discord.ButtonStyle.gray,
+                             custom_id=f"FCID{player['color']}_hiveMenu_{tile}"))
+        if player.get("hiveHarvestUndo"):
+            view.add_item(Button(label="Restart Harvest", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
         await interaction.message.edit(content=f"{player['player_name']}, which Locked Queen slot opens?", view=view)
 
     @staticmethod
@@ -204,8 +227,26 @@ class HiveButtons:
         player.pop("hiveHarvest", None)
         player.pop("hiveUnlockPending", None)
         player.pop("hiveUpgradeAvailable", None)
+        player.pop("hiveHarvestUndo", None)
         game.update()
         await interaction.message.delete()
+
+    @staticmethod
+    async def restartHarvest(game: GamestateHelper, player, interaction: discord.Interaction):
+        snapshot = player.get("hiveHarvestUndo")
+        if snapshot is None:
+            await interaction.followup.send("There is no Harvest to restart.", ephemeral=True)
+            return
+        tile = player.get("hiveHarvest")
+        player.clear()
+        player.update(snapshot["player"])
+        if tile in game.gamestate["board"]:
+            game.gamestate["board"][tile].clear()
+            game.gamestate["board"][tile].update(snapshot["tile"])
+        game.update()
+        await interaction.message.delete()
+        await interaction.channel.send(f"{player['player_name']} restarted their Harvest.")
+        await HiveButtons.startHarvest(game, player, interaction)
 
     @staticmethod
     async def offerLocks(game: GamestateHelper, channel):

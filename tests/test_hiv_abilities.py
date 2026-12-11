@@ -1,7 +1,9 @@
+import copy
 import json
 
 from helpers import Hive
 from helpers.CombatHelper import Combat
+from listeners.ButtonListener import ButtonListener
 from tests.fakes import FakeChannel, FakeInteraction, buttons, reload
 
 
@@ -85,6 +87,94 @@ def test_harvest_scores_unlocks_and_places_any_cube(start_game, press):
         assert state.gamestate["board"]["201"]["harvestTypes"][f"{name}{int(index) + 1}"] == "science"
     # harvested sector cannot be harvested again
     assert "201" not in Hive.harvest_sectors(state, state.get_player(1))
+
+
+def test_restart_harvest_undoes_the_sector_cubes_unlock_and_score(start_game, press):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    before_player = copy.deepcopy(reload(game).get_player(1))
+    before_tile = copy.deepcopy(reload(game).gamestate["board"]["201"])
+
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    press(channel, 1, "FCIDblue_hiveUnlockMenu_201")
+    press(channel, 1, "FCIDblue_hiveUnlock_6_201")
+    free = next(cid for cid in buttons(channel) if cid.startswith("FCIDblue_hiveSquare_201_"))
+    press(channel, 1, free)
+    _, name, index = free.split("_")[2:5]
+    inter = press(channel, 1, f"FCIDblue_hivePut_201_{name}_{index}_science")
+    assert reload(game).get_player(1)["harvestScore"] == before_player.get("harvestScore", 0) + 1
+    assert any(button.custom_id == "FCIDblue_hiveRestartHarvest"
+               for button in inter.message.edited["view"].children)
+
+    press(channel, 1, "FCIDblue_hiveRestartHarvest")
+    state = reload(game)
+    assert state.get_player(1) == before_player
+    assert state.gamestate["board"]["201"] == before_tile
+    assert "FCIDblue_hiveHarvestSector_201" in buttons(channel)
+    assert "restarted their Harvest" in " ".join(str(m) for m in channel.sent)
+
+
+def test_unlock_menu_can_go_back_or_restart(start_game, press):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+
+    inter = press(channel, 1, "FCIDblue_hiveUnlockMenu_201")
+    ids = [button.custom_id for button in inter.message.edited["view"].children]
+    assert "FCIDblue_hiveMenu_201" in ids and "FCIDblue_hiveRestartHarvest" in ids
+
+    inter = press(channel, 1, "FCIDblue_hiveMenu_201")
+    assert reload(game).get_player(1)["hiveUnlockPending"] == 1
+    assert any(button.custom_id == "FCIDblue_hiveUnlockMenu_201"
+               for button in inter.message.edited["view"].children)
+
+
+def test_answering_the_unlock_menu_immediately_is_not_a_duplicate_prompt(start_game, press, run):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    message = channel.message_with("FCIDblue_hiveUnlockMenu_201")
+    press(channel, 1, "FCIDblue_hiveUnlockMenu_201")
+
+    # Discord edits the same message, so the slot answer arrives on the menu's message id.
+    inter = FakeInteraction(channel, custom_id="FCIDblue_hiveUnlock_6_201", user_id=1,
+                            role_names=["aeb1"], message=message)
+    run(ButtonListener(None).resolveButton(inter))
+    assert reload(game).get_player(1)["starbase_parts"][6] == "empty"
+
+
+def test_queen_upgrade_menus_offer_a_harvest_restart(start_game, press):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    press(channel, 1, "FCIDblue_hiveUpgrade")
+
+    assert "FCIDblue_hiveRestartHarvest" in buttons(channel)
+    inter = press(channel, 1, "FCIDblue_upgradeShip_1_starbase_hiveq")
+    ids = [button.custom_id for button in inter.message.edited["view"].children]
+    assert "FCIDblue_hiveRestartHarvest" in ids
+
+    press(channel, 1, "FCIDblue_hiveRestartHarvest")
+    state = reload(game)
+    assert state.get_player(1).get("harvestScore", 0) == 0
+    assert state.get_player(1).get("hiveUpgradeAvailable") is None
+    assert state.gamestate["board"]["201"].get("harvested") is None
+    assert "FCIDblue_hiveHarvestSector_201" in buttons(channel)
+
+
+def test_a_second_harvest_cannot_start_while_one_is_open(start_game, press):
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.gamestate["players"]["1"]["owned_tiles"] = ["201"]
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    press(channel, 1, "hiveHarvest")
+    assert "FCIDblue_hiveHarvestSector_201" not in buttons(channel)
+    assert reload(game).get_player(1)["harvestScore"] == 1
 
 
 def test_harvest_score_is_capped_at_five():

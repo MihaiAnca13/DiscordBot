@@ -127,6 +127,9 @@ class UpgradeButtons:
             shipEmoji = Emoji.getEmojiByName(player['color'] + game.getShipShortName(ship))
             view.add_item(Button(label=Hive.ship_label(player, ship).capitalize(), emoji=shipEmoji, style=discord.ButtonStyle.blurple,
                                  custom_id=f"FCID{player['color']}_upgradeShip_{actions}_{ship}_{discTileUpgrade}"))
+        if discTileUpgrade == "hiveq":
+            view.add_item(Button(label="Restart Harvest", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
         if (discTileUpgrade in ("dummy", "free") and int(actions) > 0
                 and FactionData.has(player, "adaptive_transformation")):
             view.add_item(Button(label="Adaptive Transformation", style=discord.ButtonStyle.green,
@@ -228,6 +231,9 @@ class UpgradeButtons:
             view.add_item(Button(label="Choose Different Ship", style=discord.ButtonStyle.gray,
                                  custom_id=(f"FCID{player['color']}_chooseDifferentShip_"
                                             f"{actions}_{discTileUpgrade}")))
+            if discTileUpgrade == "hiveq":
+                view.add_item(Button(label="Restart Harvest", style=discord.ButtonStyle.red,
+                                     custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
         if discTileUpgrade in DISCOVERY_PART_IDS:
             view.add_item(Button(label="Save For Future Upgrade Action", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_saveDiscoveryPart"))
@@ -423,6 +429,8 @@ class UpgradeButtons:
                 view.add_item(Button(label="Build Activation", style=discord.ButtonStyle.green,
                                      custom_id=f"FCID{player['color']}_phaseTechResume"))
         if hive_free:
+            view.add_item(Button(label="Restart Harvest", style=discord.ButtonStyle.red,
+                                 custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
             view.add_item(Button(label="Done", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{player['color']}_deleteMsg"))
         elif discTileUpgrade == "free":
