@@ -3,7 +3,13 @@ import pytest
 from PIL import Image, ImageChops, ImageDraw
 
 from helpers import FactionData
-from helpers.DrawHelper import BLUEPRINT_COORDS, BLUEPRINT_OFFSETS, PART_KEY, DrawHelper
+from helpers.DrawHelper import (
+    BLUEPRINT_COORDS,
+    BLUEPRINT_OFFSETS,
+    MUON_SIZE,
+    PART_KEY,
+    DrawHelper,
+)
 
 
 def assert_alliance_layout(drawing, player, without_alliances):
@@ -23,21 +29,19 @@ def assert_alliance_layout(drawing, player, without_alliances):
 
 
 def assert_muon_layout(drawing, player, without_muons):
-    player["dread_parts"].extend(["mus", "mus"])
+    player["dread_parts"].append("mus")
     rendered = drawing.player_area(player)
     source = drawing.use_resized_image(
-        "images/resources/components/upgrades/muon_source.png", (137, 145)).resize((64, 64))
+        "images/resources/components/upgrades/muon_source.png", (137, 145)).resize((MUON_SIZE, MUON_SIZE))
     layout = FactionData.BY_NAME[player["name"]].get("blueprint_slots", {}).get("dread")
     cells = ([DrawHelper.blueprint_cell((3350, 70), col, row) for col, row in layout]
              if layout else None)
     anchor = DrawHelper.external_part_anchor(
         player, "dreadnought", BLUEPRINT_COORDS["dreadnought"], cells)
-    for count in range(2):
-        y = anchor[1] + count * 68
-        bounds = (anchor[0], y, anchor[0] + 64, y + 64)
-        expected = without_muons.crop(bounds)
-        expected.paste(source, (0, 0), mask=source)
-        assert rendered.crop(bounds).tobytes() == expected.tobytes()
+    bounds = (anchor[0], anchor[1], anchor[0] + MUON_SIZE, anchor[1] + MUON_SIZE)
+    expected = without_muons.crop(bounds)
+    expected.alpha_composite(source, (0, 0))
+    assert rendered.crop(bounds).tobytes() == expected.tobytes()
 
 
 def assert_map_layout(drawing):
@@ -98,6 +102,7 @@ def test_muon_source_anchor_never_overlaps_a_blueprint():
     next_origin = {"interceptor": 2800, "cruiser": 3350, "dreadnought": 4061,
                    "starbase": None, "orbital": None}
     pops = {"interceptor": 2, "cruiser": 3, "dreadnought": 4, "starbase": 2}
+    slots = {"interceptor": 0, "cruiser": 1, "dreadnought": 2, "starbase": 3, "orbital": 4}
 
     def overlaps(rect, box):
         return box[0] < rect[2] and rect[0] < box[2] and box[1] < rect[3] and rect[1] < box[3]
@@ -125,7 +130,9 @@ def test_muon_source_anchor_never_overlaps_a_blueprint():
                     sx = 2220 + int((px + x_off) * 137 / 58)
                     sy = int((py + y_off) * 137 / 58) + 50
                     occupied.append((sx, sy, sx + 137, sy + 145))
-            icon = (x, y, x + 64, y + 64)
+            stock_x = 2670 + 550 * slots[ship] + (161 if ship in ("dreadnought", "starbase") else 0)
+            occupied.append((stock_x - 4, 150, stock_x + 124, 470))
+            icon = (x, y, x + MUON_SIZE, y + MUON_SIZE)
             assert not any(overlaps(rect, icon) for rect in occupied), f"{faction['name']} {ship} overlaps a slot"
             assert not overlaps((origin, 70, origin + 424, 153), icon), f"{faction['name']} {ship} overlaps the header"
             assert y + 64 <= 500, f"{faction['name']} {ship} reaches the income track"

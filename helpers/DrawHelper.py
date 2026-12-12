@@ -27,6 +27,7 @@ BLUEPRINT_OFFSETS = {"interceptor": (-5, 8), "cruiser": (35, 0), "dreadnought": 
                      "starbase": (78, 8), "orbital": (78, 8)}
 PART_KEY = {"interceptor": "interceptor_parts", "cruiser": "cruiser_parts",
             "dreadnought": "dread_parts", "starbase": "starbase_parts", "orbital": "orb_parts"}
+MUON_SIZE = 56
 
 
 def load_properties(path):
@@ -696,21 +697,37 @@ class DrawHelper:
 
     @staticmethod
     def external_part_anchor(player, ship_type, coords, cells, ref_x=2220, square_size=137):
-        """Top-left for an external part (Muon Source) after the ship's own slots and below the header."""
-        if cells:
-            right = max(x for x, _ in cells) + 136 + 7  # the slot frame reaches 7px outside the cell
-            top = max(155, min(y for _, y in cells) + 4)
-            bottom = max(y for _, y in cells) + 136
-        else:
+        """Top-left for an external part (Muon Source) in its own blueprint, clear of slots and ship stock."""
+        slot = {"interceptor": 0, "cruiser": 1, "dreadnought": 2, "starbase": 3, "orbital": 4}[ship_type]
+        origin = 2250 + 550 * slot + {"starbase": 161, "orbital": -389}.get(ship_type, 0)
+        if cells is None:
             printed = FactionData.BY_NAME.get(player.get("name"), {}).get(PART_KEY[ship_type]) or []
-            slot_count = len(printed) or len(coords)
             x_off, y_off = BLUEPRINT_OFFSETS[ship_type]
-            starts = [(ref_x + int((x + x_off) * square_size / 58),
-                       int((y + y_off) * square_size / 58) + 50) for x, y in coords[:slot_count]]
-            right = max(x for x, _ in starts) + square_size + 7
-            top = max(155, min(y for _, y in starts) + 4)
-            bottom = max(y for _, y in starts) + square_size + 8
-        return right + 8, max(top, (top + bottom) // 2 - 32)
+            slots = [(ref_x + int((x + x_off) * square_size / 58),
+                      int((y + y_off) * square_size / 58) + 50) for x, y in coords[:len(printed)]]
+            if ship_type in ("interceptor", "orbital") and len(coords) > len(printed):
+                # the printed interceptor/orbital keeps the old 2024 spare slot inside the art
+                x, y = coords[len(printed)]
+                x, y = ref_x + int((x + x_off) * square_size / 58), int((y + y_off) * square_size / 58) + 50
+                if all(x + MUON_SIZE <= sx or sx + square_size <= x or y + MUON_SIZE <= sy
+                       or sy + square_size + 8 <= y for sx, sy in slots):
+                    return x, y
+            # the other printed blueprints have no blank inside; 2024 put the source in the top bar
+            return origin + 430, 85
+        # custom layouts have no printed blank: take the top-right free square inside the art, left of the stock
+        stock_x = 2670 + 550 * slot + (161 if ship_type in ("dreadnought", "starbase") else 0)
+        occupied = [(x - 7, y - 7, x + 143, y + 143) for x, y in cells] + [
+            (stock_x - 4, 150, stock_x + 124, 470)]
+        for y in range(155, 470 - MUON_SIZE + 1, 2):
+            for x in range(origin + 424 - MUON_SIZE, origin - 1, -2):
+                if all(x + MUON_SIZE <= r[0] or x >= r[2] or y + MUON_SIZE <= r[1] or y >= r[3]
+                       for r in occupied):
+                    return x, y
+        if ship_type in ("starbase", "orbital"):
+            # the last blueprint has no stock after it: use the gap beyond its own slots
+            return (max(x for x, _ in cells) + 136 + 7 + 8,
+                    (min(y for _, y in cells) + max(y for _, y in cells) + 136) // 2 - MUON_SIZE // 2)
+        return origin + 430, 85
 
     @staticmethod
     def draw_blueprint_slots(context, origin, layout):
@@ -1551,10 +1568,10 @@ class DrawHelper:
                     part_path = "images/resources/components/factions/wraith_phase_module.png"
                 part_image = self.use_resized_image(part_path, (square_size,square_size+8))
                 if part == "mus":
-                    # external part: no slot to fill, so put it beside the slots with the ship it belongs to
-                    part_image = part_image.resize((64, 64))
+                    # external part: no slot to fill, so put it inside the blueprint it belongs to
+                    part_image = part_image.resize((MUON_SIZE, MUON_SIZE))
                     context.alpha_composite(part_image.convert("RGBA"),
-                                            (muon_anchor[0], muon_anchor[1] + muon_count * 68))
+                                            (muon_anchor[0], muon_anchor[1] + muon_count * (MUON_SIZE + 4)))
                     muon_count += 1
                     continue
                 # blend, don't paste: a masked paste copies an overlay part's alpha into the slot
