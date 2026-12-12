@@ -1,9 +1,9 @@
 """One real-art rendering case per faction; rule tests run without drawing."""
-from PIL import Image, ImageChops, ImageDraw
 import pytest
+from PIL import Image, ImageChops, ImageDraw
 
 from helpers import FactionData
-from helpers.DrawHelper import DrawHelper
+from helpers.DrawHelper import BLUEPRINT_COORDS, BLUEPRINT_OFFSETS, PART_KEY, DrawHelper
 
 
 def assert_alliance_layout(drawing, player, without_alliances):
@@ -28,10 +28,13 @@ def assert_muon_layout(drawing, player, without_muons):
     source = drawing.use_resized_image(
         "images/resources/components/upgrades/muon_source.png", (137, 145)).resize((64, 64))
     layout = FactionData.BY_NAME[player["name"]].get("blueprint_slots", {}).get("dread")
-    right = (max(DrawHelper.blueprint_cell((3350, 70), col, row)[0] for col, row in layout) + 136
-             if layout else 3350 + 424)
-    for y in (180, 248):
-        bounds = (right + 6, y, right + 70, y + 64)
+    cells = ([DrawHelper.blueprint_cell((3350, 70), col, row) for col, row in layout]
+             if layout else None)
+    anchor = DrawHelper.external_part_anchor(
+        player, "dreadnought", BLUEPRINT_COORDS["dreadnought"], cells)
+    for count in range(2):
+        y = anchor[1] + count * 68
+        bounds = (anchor[0], y, anchor[0] + 64, y + 64)
         expected = without_muons.crop(bounds)
         expected.paste(source, (0, 0), mask=source)
         assert rendered.crop(bounds).tobytes() == expected.tobytes()
@@ -86,6 +89,49 @@ def assert_turtugan_layout(game, drawing, player, labels):
     assert blue, "the harvester circle is not drawn"
     assert row[blue[0] - 1] == (0, 0, 0)
     assert row[blue[-1] + 1] == (0, 0, 0)
+
+
+def test_muon_source_anchor_never_overlaps_a_blueprint():
+    """Every faction's external part sits beside its own slots, below the header and inside its column."""
+    origins = {"interceptor": 2250, "cruiser": 2800, "dreadnought": 3350,
+               "starbase": 4061, "orbital": 4061}
+    next_origin = {"interceptor": 2800, "cruiser": 3350, "dreadnought": 4061,
+                   "starbase": None, "orbital": None}
+    pops = {"interceptor": 2, "cruiser": 3, "dreadnought": 4, "starbase": 2}
+
+    def overlaps(rect, box):
+        return box[0] < rect[2] and rect[0] < box[2] and box[1] < rect[3] and rect[1] < box[3]
+
+    for faction in FactionData.FACTIONS.values():
+        player = {"name": faction["name"]}
+        for ship, origin in origins.items():
+            parts = faction.get(PART_KEY[ship]) or []
+            if not parts:
+                continue
+            coords = list(BLUEPRINT_COORDS[ship])
+            if faction["name"] == "Planta":
+                coords.pop(pops[ship])
+            layout = faction.get("blueprint_slots", {}).get(
+                "dread" if ship == "dreadnought" else ship)
+            cells = ([DrawHelper.blueprint_cell((origin, 70), col, row) for col, row in layout]
+                     if layout else None)
+            x, y = DrawHelper.external_part_anchor(player, ship, coords, cells)
+            if cells:
+                occupied = [(cx - 7, cy - 7, cx + 143, cy + 143) for cx, cy in cells]
+            else:
+                x_off, y_off = BLUEPRINT_OFFSETS[ship]
+                occupied = []
+                for px, py in coords[:len(parts)]:
+                    sx = 2220 + int((px + x_off) * 137 / 58)
+                    sy = int((py + y_off) * 137 / 58) + 50
+                    occupied.append((sx, sy, sx + 137, sy + 145))
+            icon = (x, y, x + 64, y + 64)
+            assert not any(overlaps(rect, icon) for rect in occupied), f"{faction['name']} {ship} overlaps a slot"
+            assert not overlaps((origin, 70, origin + 424, 153), icon), f"{faction['name']} {ship} overlaps the header"
+            assert y + 64 <= 500, f"{faction['name']} {ship} reaches the income track"
+            assert x + 64 <= 5000, f"{faction['name']} {ship} leaves the canvas"
+            if next_origin[ship] is not None:
+                assert x + 64 <= next_origin[ship], f"{faction['name']} {ship} enters the next blueprint"
 
 
 @pytest.mark.render

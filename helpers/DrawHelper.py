@@ -15,6 +15,19 @@ from helpers.ShipHelper import PlayerShip, ship_damage_slots
 
 _properties_cache = {}
 
+BLUEPRINT_COORDS = {
+    "interceptor": [(78, 39), (20, 87), (78, 97), (136, 87), (148, 39)],
+    "cruiser": [(215, 58), (271, 44), (328, 58), (215, 116), (271, 102), (328, 116), (388, 10)],
+    "dreadnought": [(435, 58), (492, 44), (550, 44), (607, 58), (435, 116),
+                    (492, 102), (550, 102), (607, 116), (628, 15)],
+    "starbase": [(705, 39), (821, 39), (705, 97), (763, 60), (821, 97), (815, 0)],
+    "orbital": [(764, 68), (821, 40), (706, 97), (816, 100)],
+}
+BLUEPRINT_OFFSETS = {"interceptor": (-5, 8), "cruiser": (35, 0), "dreadnought": (47, 0),
+                     "starbase": (78, 8), "orbital": (78, 8)}
+PART_KEY = {"interceptor": "interceptor_parts", "cruiser": "cruiser_parts",
+            "dreadnought": "dread_parts", "starbase": "starbase_parts", "orbital": "orb_parts"}
+
 
 def load_properties(path):
     if path not in _properties_cache:
@@ -680,6 +693,24 @@ class DrawHelper:
     def blueprint_cell(origin, col, row):
         """Top-left of a (column, half-row) cell of the 817px blueprint art, scaled to the 424px pasted blueprint."""
         return int(origin[0] + (18 + 262 * col) * 0.52), int(origin[1] + (160 + 65.5 * row) * 0.52)
+
+    @staticmethod
+    def external_part_anchor(player, ship_type, coords, cells, ref_x=2220, square_size=137):
+        """Top-left for an external part (Muon Source) after the ship's own slots and below the header."""
+        if cells:
+            right = max(x for x, _ in cells) + 136 + 7  # the slot frame reaches 7px outside the cell
+            top = max(155, min(y for _, y in cells) + 4)
+            bottom = max(y for _, y in cells) + 136
+        else:
+            printed = FactionData.BY_NAME.get(player.get("name"), {}).get(PART_KEY[ship_type]) or []
+            slot_count = len(printed) or len(coords)
+            x_off, y_off = BLUEPRINT_OFFSETS[ship_type]
+            starts = [(ref_x + int((x + x_off) * square_size / 58),
+                       int((y + y_off) * square_size / 58) + 50) for x, y in coords[:slot_count]]
+            right = max(x for x, _ in starts) + square_size + 7
+            top = max(155, min(y for _, y in starts) + 4)
+            bottom = max(y for _, y in starts) + square_size + 8
+        return right + 8, max(top, (top + bottom) // 2 - 32)
 
     @staticmethod
     def draw_blueprint_slots(context, origin, layout):
@@ -1488,13 +1519,12 @@ class DrawHelper:
 
 
         
-        interceptCoord = [(78, 39), (20, 87), (78, 97), (136, 87), (148, 39)]
-        cruiserCoord = [(215, 58), (271, 44), (328, 58), (215, 116), (271, 102), (328, 116), (388, 10)]
-        dreadCoord = [(435, 58), (492, 44), (550, 44), (607, 58), (435, 116),
-                        (492, 102), (550, 102), (607, 116), (628, 15)]
+        interceptCoord = list(BLUEPRINT_COORDS["interceptor"])
+        cruiserCoord = list(BLUEPRINT_COORDS["cruiser"])
+        dreadCoord = list(BLUEPRINT_COORDS["dreadnought"])
+        sbCoord = list(BLUEPRINT_COORDS["starbase"])
         if faction == "exile":
-            orbCoord = [(764, 68), (821, 40), (706, 97), (816, 100)]
-        sbCoord = [(705, 39), (821, 39), (705, 97), (763, 60), (821, 97), (815, 0)]
+            orbCoord = list(BLUEPRINT_COORDS["orbital"])
 
         if player["name"] == "Planta":
             interceptCoord.pop(2)
@@ -1505,12 +1535,9 @@ class DrawHelper:
         with open("data/parts.json", "r") as f:
             part_data = json.load(f)
 
-        # A Muon Source has no slot: draw it in the gap after its own blueprint, with the ship's name above,
-        # instead of a column at the far right that reads as a Queen part.
-        muon_origin = {"interceptor": 2250, "cruiser": 2800, "dreadnought": 3350,
-                       "starbase": 4061, "orbital": 4061}
-
         def process_parts(parts, coords, refX, square_size, shipType, cells=None):
+            muon_anchor = (self.external_part_anchor(player, shipType, coords, cells, refX, square_size)
+                           if "mus" in parts else None)
             muon_count = 0
             for counter, part in enumerate(parts):
                 is_phase_module = counter in PlayerHelper.get_phase_module_slots(
@@ -1524,16 +1551,10 @@ class DrawHelper:
                     part_path = "images/resources/components/factions/wraith_phase_module.png"
                 part_image = self.use_resized_image(part_path, (square_size,square_size+8))
                 if part == "mus":
-                    muon_column = ["interceptor", "cruiser", "dreadnought", "starbase", "orbital"].index(shipType)
+                    # external part: no slot to fill, so put it beside the slots with the ship it belongs to
                     part_image = part_image.resize((64, 64))
-                    # a faction's own slot layout can reach past its blueprint art
-                    right = (max(x for x, _ in cells) + 136) if cells else muon_origin[shipType] + 424
-                    scaled_x = right + 6
-                    scaled_y = 180 + muon_count * 68
-                    if muon_count == 0:
-                        text_drawable_image.text((scaled_x, 145), ships[muon_column].upper(), color, font=font)
-                    context.paste(part_image, (scaled_x, scaled_y),
-                                  mask=part_image)
+                    context.alpha_composite(part_image.convert("RGBA"),
+                                            (muon_anchor[0], muon_anchor[1] + muon_count * 68))
                     muon_count += 1
                     continue
                 # blend, don't paste: a masked paste copies an overlay part's alpha into the slot
@@ -1543,18 +1564,9 @@ class DrawHelper:
 
                 # Scale coordinates based on square size, original square was 58
                 x, y = coords[counter]
-                if shipType == "interceptor":
-                    y += 8
-                    x -= 5
-                elif shipType == "cruiser":
-                    x += 35
-                elif shipType == "dreadnought":
-                    x += 47
-                else:
-                    x += 78
-                    y += 8
-                scaled_x = refX + int(x * square_size / 58)
-                scaled_y = int(y * square_size / 58)
+                x_off, y_off = BLUEPRINT_OFFSETS[shipType]
+                scaled_x = refX + int((x + x_off) * square_size / 58)
+                scaled_y = int((y + y_off) * square_size / 58)
                 context.alpha_composite(part_image.convert("RGBA"), (scaled_x, scaled_y + 50))
         referenceX = 2220
         sizeOfSquare = 137
