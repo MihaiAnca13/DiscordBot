@@ -315,6 +315,14 @@ class TurnButtons:
                 msg += f"Tile {pos}: {', '.join(offer['colors'])}\n"
             await interaction.channel.send(msg)
             return
+        harvesting = [player for player in game.gamestate["players"].values()
+                      if player.get("hiveHarvest") and not player.get("eliminated")]
+        if harvesting:
+            msg = " The Hive must finish Harvesting before upkeep can run:\n"
+            for player in harvesting:
+                msg += f"{player['player_name']} is Harvesting {game.get_tile_label(player['hiveHarvest'])}\n"
+            await interaction.channel.send(msg)
+            return
         # The Combat Phase ends here, so no Discovery Tile answer may wait for the next round's tech draw.
         await Combat.settleDiscoveryTiles(game, interaction.channel, force=True)
         await DiscoveryTileButtons.reofferPendingPrompts(game, interaction.channel)

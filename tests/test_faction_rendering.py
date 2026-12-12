@@ -27,8 +27,11 @@ def assert_muon_layout(drawing, player, without_muons):
     rendered = drawing.player_area(player)
     source = drawing.use_resized_image(
         "images/resources/components/upgrades/muon_source.png", (137, 145)).resize((64, 64))
+    layout = FactionData.BY_NAME[player["name"]].get("blueprint_slots", {}).get("dread")
+    right = (max(DrawHelper.blueprint_cell((3350, 70), col, row)[0] for col, row in layout) + 136
+             if layout else 3350 + 424)
     for y in (180, 248):
-        bounds = (4760, y, 4824, y + 64)
+        bounds = (right + 6, y, right + 70, y + 64)
         expected = without_muons.crop(bounds)
         expected.paste(source, (0, 0), mask=source)
         assert rendered.crop(bounds).tobytes() == expected.tobytes()

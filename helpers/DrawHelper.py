@@ -1505,6 +1505,11 @@ class DrawHelper:
         with open("data/parts.json", "r") as f:
             part_data = json.load(f)
 
+        # A Muon Source has no slot: draw it in the gap after its own blueprint, with the ship's name above,
+        # instead of a column at the far right that reads as a Queen part.
+        muon_origin = {"interceptor": 2250, "cruiser": 2800, "dreadnought": 3350,
+                       "starbase": 4061, "orbital": 4061}
+
         def process_parts(parts, coords, refX, square_size, shipType, cells=None):
             muon_count = 0
             for counter, part in enumerate(parts):
@@ -1519,10 +1524,11 @@ class DrawHelper:
                     part_path = "images/resources/components/factions/wraith_phase_module.png"
                 part_image = self.use_resized_image(part_path, (square_size,square_size+8))
                 if part == "mus":
-                    # Keep sources below the header, in a labelled column beside the blueprints.
                     muon_column = ["interceptor", "cruiser", "dreadnought", "starbase", "orbital"].index(shipType)
                     part_image = part_image.resize((64, 64))
-                    scaled_x = (4640 if FactionData.has(player, "queen") else 4600) + 80 * muon_column
+                    # a faction's own slot layout can reach past its blueprint art
+                    right = (max(x for x, _ in cells) + 136) if cells else muon_origin[shipType] + 424
+                    scaled_x = right + 6
                     scaled_y = 180 + muon_count * 68
                     if muon_count == 0:
                         text_drawable_image.text((scaled_x, 145), ships[muon_column].upper(), color, font=font)

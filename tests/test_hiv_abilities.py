@@ -363,3 +363,42 @@ def test_a_harvested_sector_is_neither_offered_nor_harvested_again(start_game, p
     assert "FCIDblue_hiveHarvestSector_201" not in buttons(channel)
     press(channel, 1, "FCIDblue_hiveHarvestSector_201")  # a stale button from an older message
     assert reload(game).get_player(1)["harvestScore"] == score
+
+
+def test_restart_harvest_keeps_a_ship_that_left_the_sector(start_game, press):
+    """A Harvest restarted after the Queen moved must not put her back in the old sector."""
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.add_tile("301", 0, "102")
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+
+    game = reload(game)
+    game.gamestate["board"]["201"]["player_ships"].remove("blue-sb")
+    game.gamestate["board"]["301"]["player_ships"].append("blue-sb")
+    game.update()
+    press(channel, 1, "FCIDblue_hiveRestartHarvest")
+
+    state = reload(game)
+    assert "blue-sb" not in state.gamestate["board"]["201"]["player_ships"]
+    assert state.gamestate["board"]["301"]["player_ships"].count("blue-sb") == 1
+
+
+def test_upkeep_waits_for_an_open_harvest(start_game, press):
+    """The Harvest happens at the end of the round, so upkeep cannot start before it is finished."""
+    game, channel = hive_game(start_game)
+    game.gamestate["board"]["201"]["owner"] = "blue"
+    game.update()
+    press(channel, 1, "FCIDblue_hiveHarvestSector_201")
+    press(channel, 1, "FCIDblue_passForRound")
+    press(channel, 2, "FCIDred_passForRound")
+
+    press(channel, 1, "runUpkeep")
+    assert reload(game).gamestate["roundNum"] == 1
+    assert "must finish Harvesting" in channel.sent[-1][0]
+
+    press(channel, 1, "FCIDblue_hiveUnlockMenu_201")
+    press(channel, 1, "FCIDblue_hiveUnlock_6_201")
+    press(channel, 1, "FCIDblue_hiveHarvestDone")
+    press(channel, 1, "runUpkeep")
+    assert reload(game).gamestate["roundNum"] == 2

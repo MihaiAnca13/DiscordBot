@@ -14,6 +14,8 @@ from helpers.GamestateHelper import GamestateHelper
 
 CUBE_TYPES = ("money", "science", "material")
 SQUARES = ("money", "science", "material", "neutral", "moneyadv", "scienceadv", "materialadv", "neutraladv")
+# A Harvest only adds population cubes and its marker: restarting must not rewind ships that moved since.
+HARVEST_TILE_FIELDS = tuple(f"{square}_pop" for square in SQUARES) + ("harvestTypes", "harvested")
 
 
 class HiveButtons:
@@ -94,7 +96,8 @@ class HiveButtons:
         # Restart Harvest restores this snapshot, undoing the sector, cubes, unlock and Queen upgrade.
         player["hiveHarvestUndo"] = {
             "player": copy.deepcopy({k: v for k, v in player.items() if k != "hiveHarvestUndo"}),
-            "tile": copy.deepcopy(game.gamestate["board"][tile]),
+            "tile": {key: copy.deepcopy(game.gamestate["board"][tile][key])
+                     for key in HARVEST_TILE_FIELDS if key in game.gamestate["board"][tile]},
         }
         game.gamestate["board"][tile]["harvested"] = player["color"]  # the marker stays after the Queen dies
         if player.get("harvestScore", 0) < Hive.MAX_HARVEST_SCORE:
@@ -241,8 +244,12 @@ class HiveButtons:
         player.clear()
         player.update(snapshot["player"])
         if tile in game.gamestate["board"]:
-            game.gamestate["board"][tile].clear()
-            game.gamestate["board"][tile].update(snapshot["tile"])
+            state = game.gamestate["board"][tile]
+            for key in HARVEST_TILE_FIELDS:
+                state.pop(key, None)
+            # An older save's snapshot holds the whole tile; take only what a Harvest changes.
+            state.update(copy.deepcopy({key: snapshot["tile"][key]
+                                        for key in HARVEST_TILE_FIELDS if key in snapshot["tile"]}))
         game.update()
         await interaction.message.delete()
         await interaction.channel.send(f"{player['player_name']} restarted their Harvest.")
