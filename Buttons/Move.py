@@ -55,6 +55,19 @@ class MoveButtons:
         return apt - moveCount + 1
 
     @staticmethod
+    def getShipDestinations(game: GamestateHelper, player, origin: str, shipType: str):
+        """Tiles this ship type may move to from origin; Mobile Monasteries' Starbases stay on sectors they control."""
+        ship = PlayerShip(player, shipType)
+        tiles = MoveButtons.getTilesInRange(game, player, origin, ship.getRange(), ship.getJumpDrive())
+        tiles.discard(origin)
+        if shipType != "starbase" or not FactionData.has(player, "mobile_monasteries"):
+            return tiles
+        board = game.gamestate["board"]
+        if board[origin].get("owner") != player["color"]:
+            return set()
+        return {tile for tile in tiles if board[tile].get("owner") == player["color"]}
+
+    @staticmethod
     def getMovableShipsOfType(game: GamestateHelper, player, origin: str, shipType: str, moveCount=None):
         short = game.getShipShortName(shipType)
         shipName = f"{player['color']}-{short}"
@@ -195,10 +208,7 @@ class MoveButtons:
             await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount - 1)
             return
         if (MoveButtons.getMovableShipsOfType(game, player, origin, shipType, moveCount) < 1
-                or destination not in MoveButtons.getTilesInRange(
-                    game, player, origin, PlayerShip(player, shipType).getRange(),
-                    PlayerShip(player, shipType).getJumpDrive())
-                or destination == origin):
+                or destination not in MoveButtons.getShipDestinations(game, player, origin, shipType)):
             await interaction.message.delete()
             await interaction.channel.send(f"The queued {Hive.ship_label(player, shipType)} can no longer move to "
                                            f"{game.get_tile_label(destination)}.")
@@ -454,9 +464,7 @@ class MoveButtons:
             else:
                 await interaction.channel.send(f"No {Hive.ship_label(player, shipType)}s can move from {game.get_tile_label(originT)} right now.")
             return
-        tiles = MoveButtons.getTilesInRange(game, player, originT, shipRange, ship.getJumpDrive())
-        if originT in tiles:
-            tiles.remove(originT)
+        tiles = MoveButtons.getShipDestinations(game, player, originT, shipType)
         # Discord caps a view at 25 children, so the action buttons below need their slots reserved.
         action_buttons = 2 if nested or int(moveCount) > 1 else 1
         first_page_size = 25 - action_buttons
@@ -708,6 +716,10 @@ class MoveButtons:
         if moveCount > 0 and FactionData.action_apt(player, "move") > moveCount and not player.get("passed"):
             view.add_item(Button(label="Move an additional ship", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_startMove_{moveCount + 1}"))
+        if (moveCount == 1 and FactionData.starbase_react_bonus(player)
+                and MoveButtons.getListOfUnpinnedShipTiles(game, player, "sb")):
+            view.add_item(Button(label="Move a Starbase (bonus)", style=discord.ButtonStyle.green,
+                                 custom_id=f"FCID{player['color']}_startMove_2_sb"))
         if (queue_remaining > 0 and moveCount > 0 and FactionData.action_apt(player, "move") > moveCount
                 and not player.get("passed")):
             view.add_item(Button(label=f"Move next queued {Hive.ship_label(player, shipType)} to {destination_label}"

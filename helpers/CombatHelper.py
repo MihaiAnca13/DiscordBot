@@ -288,6 +288,7 @@ class Combat:
         tile.pop("gnatsPending", None)
         tile.pop("lyraRerollPending", None)
         tile.pop("lyraRerollToken", None)
+        tile.pop("fatesUsed", None)
         tile.pop("rolledSteps", None)
         tile.pop("currentSpeed", None)
         tile.pop("unresolvedHits", None)  # a leftover count would block every roll
@@ -1125,7 +1126,7 @@ class Combat:
         try:
             await channel.send("Auto-rolling both sides until the battle ends. The bot will not retreat"
                                " or spend colony ships, and it picks targets the way it does for the AI."
-                               " Lyra players must roll manually to use rerolls.")
+                               " Lyra and Sentinel players must roll manually to use rerolls.")
             for _salvo in range(AUTO_ROLL_LIMIT):
                 sides = Combat.currentPairing(game, pos)
                 if len(sides) < 2:
@@ -1760,13 +1761,15 @@ class Combat:
                                     wolf_miss_ids.add(die_roll_id)
                                     wolf_misses.append([rollerType, dieNum, die_wolf_damage, dieColor,
                                                         computer_val, die_source, hit_bonus, die_damage_bonus])
+                                fates = Combat.fatesAvailable(game, pos, colorOrAI, speed)
                                 if all([not auto,
                                         player is not None,
-                                        FactionData.has(game.gamestate["players"][player],
-                                                        "reroll_dice_with_colony_ships"),
-                                        game.gamestate["players"][player]["colony_ships"] > 0,
+                                        fates or (FactionData.has(game.gamestate["players"][player],
+                                                                  "reroll_dice_with_colony_ships")
+                                                  and game.gamestate["players"][player]["colony_ships"] > 0),
                                         oldNumPeeps == len(Combat.findPlayersInTile(game, pos))]):
                                     await Combat.offerLyraReroll(game, interaction, pos, {
+                                        "fates": fates,
                                         "roller": colorOrAI, "computer": computer_val, "speed": speed,
                                         "dieColor": dieColor, "damageBonus": die_damage_bonus,
                                         # bombing splits every die, so a reroll kills one cube per damage
@@ -2276,6 +2279,18 @@ class Combat:
         return bool(game.gamestate["board"].get(pos, {}).get("nineLivesPending"))
 
     @staticmethod
+    def fatesRound(tile: dict, speed: int):
+        """The round a salvo belongs to: the missile round or the engagement round number."""
+        return "missile" if 90 < speed < 1000 else str(tile.get("engagementRound", 1))
+
+    @staticmethod
+    def fatesAvailable(game: GamestateHelper, pos: str, color: str, speed: int):
+        """Favour of the Fates: one free damage-die reroll per Missile or Engagement Round (bombing is no round)."""
+        tile = game.gamestate["board"][pos]
+        return (speed != 1000 and FactionData.has(game.getPlayerObjectFromColor(color), "favour_of_the_fates")
+                and tile.get("fatesUsed", {}).get(color) != Combat.fatesRound(tile, speed))
+
+    @staticmethod
     async def offerLyraReroll(game: GamestateHelper, interaction: discord.Interaction, pos: str, entry: dict):
         """Lyra may spend a colony ship to reroll a missed die; the entry carries its full context."""
         tile = game.gamestate["board"][pos]
@@ -2291,7 +2306,8 @@ class Combat:
                              custom_id=f"FCID{entry['roller']}_lyraDecline_{pos}_{token}"))
         await interaction.channel.send(
             f"{player['player_name']}, you may reroll a {entry['dieColor']} die that missed"
-            " using one of your colony ships.", view=view)
+            + (" with Favour of the Fates (once this round)." if entry.get("fates")
+               else " using one of your colony ships."), view=view)
 
     @staticmethod
     async def continueAfterLyraReroll(game: GamestateHelper, interaction: discord.Interaction,
@@ -2319,18 +2335,29 @@ class Combat:
         roller = entry["roller"]
         player = game.getPlayerObjectFromColor(roller)
         player_helper = PlayerHelper(game.get_player_from_color(roller), player)
-        if player_helper.adjust_colony_ships(1) is False:
+        if entry.get("fates"):
+            # the round's one free reroll is spent: the other prompts of this round are void
+            key = Combat.fatesRound(tile, entry["speed"])
+            tile.setdefault("fatesUsed", {})[roller] = key
+            for other, pending in list(tile["lyraRerollPending"].items()):
+                if (pending.get("fates") and pending["roller"] == roller
+                        and Combat.fatesRound(tile, pending["speed"]) == key):
+                    del tile["lyraRerollPending"][other]
+            game.update()
+        elif player_helper.adjust_colony_ships(1) is False:
             await interaction.channel.send(
                 f"{interaction.user.mention}, you have no colony ships left to reroll with.")
             await interaction.message.edit(view=None)
             await Combat.continueAfterLyraReroll(game, interaction, pos, old_length)
             return
-        game.update_player(player_helper)
+        else:
+            game.update_player(player_helper)
         dieNum = random.randint(1, 6)
         hits = Combat.die_damage(game, roller, entry["dieColor"], dieNum,
                                  entry["damageBonus"], entry["split"], entry["shielded"])
         await interaction.channel.send(
-            f"{interaction.user.mention} rerolled a {entry['dieColor']} die with a colony ship:"
+            f"{interaction.user.mention} rerolled a {entry['dieColor']} die with "
+            f"{'Favour of the Fates' if entry.get('fates') else 'a colony ship'}:"
             f" the die is rerolled into a {dieNum}.")
         hittable = Combat.getOpponentUnitsThatCanBeHit(
             game, roller, tile["player_ships"][:], dieNum, entry["computer"], pos,

@@ -465,5 +465,17 @@ def faction_references(community_factions=True):
                          "- Start with 3 Materials / 2 Science / 3 Money, 3 Colony Ships and four reputation slots.",
                          "- Home system Maglubiyet (#249)."])
     send_community_sheet(message, "goblin_board.png")
+    message = "\n".join(["# The Sentinels",
+                         FactionData.starting_sector_line("sent", sectors),
+                         "- Start with a Starbase instead of an Interceptor, and with Starbase in the Military Tech track.",
+                         "- **Mobile Monasteries:** Your Starbases have a Move of 1, but may only move between sectors"
+                         " you control. All Reacts (Move, Build and Upgrade) get 1 bonus activation useable only on"
+                         " Starbases.",
+                         "- **Favour of the Fates:** In battles, you may reroll 1 Damage Die per Round (Missile and"
+                         " Engagement Rounds). The bot offers it on a damage die that missed; Rift dice are not covered.",
+                         "- Start with 3 Materials / 3 Science / 3 Money, 3 Colony Ships, standard ships and standard"
+                         " trade (3:1). Five reputation slots: 1 ambassador-only, 4 mixed.",
+                         "- Home system Galedon (#219)."])
+    send_community_sheet(message, "sentinels_board.png")
 
     return references

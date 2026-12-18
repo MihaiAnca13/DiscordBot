@@ -29,8 +29,10 @@ class BuildButtons:
     @staticmethod
     def buildLimit(player, suffix=""):
         """Units this build may still place in the current system."""
-        if suffix or player.get("passed") or player.get("pulsarBuild"):
+        if suffix or player.get("pulsarBuild"):
             return 1
+        if player.get("passed"):
+            return 1 + FactionData.starbase_react_bonus(player)  # Mobile Monasteries' Starbase unit
         return BuildButtons.buildsLeft(player, FactionData.action_apt(player, "build"))
 
     @staticmethod
@@ -54,6 +56,7 @@ class BuildButtons:
                       and not any(item.split("-")[-1] == "orb" for item in pending if item))  # same-action Orbital counts
         return bool(classes) and FactionData.has(player, "larval_hive") and no_orbital
 
+    @staticmethod
     @staticmethod
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                          buttonID: str, player_helper: PlayerHelper):
@@ -142,7 +145,9 @@ class BuildButtons:
         ship = str(buttonID.split("_")[4])
         suffix = BuildButtons.raidSuffix(buttonID)
         buildApt = BuildButtons.buildLimit(player, suffix)
-        if len(build) >= buildApt:
+        if len(build) >= buildApt or (
+                FactionData.starbase_react_bonus(player) and ship != "Starbase"
+                and any(not unit.endswith("-sb") for unit in build)):
             await interaction.message.edit(content=(f"You cannot build any more units. Current build is:\n"
                                                     f"{build} for {cost} materials."))
             return

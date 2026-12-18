@@ -29,8 +29,13 @@ def has(player, ability):
 
 
 def mobile_starbase(player):
-    """The faction's Starbase has a drive and moves (the Harvester, the Hive Queen)."""
-    return has(player, "harvester") or has(player, "queen")
+    """The faction's Starbase has a drive or can move (the Harvester, the Hive Queen, Mobile Monasteries)."""
+    return has(player, "harvester") or has(player, "queen") or has(player, "mobile_monasteries")
+
+
+def starbase_react_bonus(player):
+    """Mobile Monasteries: a react (Move, Build or Upgrade) gets one extra activation for Starbases only."""
+    return int(bool(player.get("passed")) and has(player, "mobile_monasteries"))
 
 
 TECH_TRACK = [-8, -6, -4, -3, -2, -1, 0, 0]

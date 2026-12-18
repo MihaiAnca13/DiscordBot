@@ -1,4 +1,4 @@
-"""Children of Cog, Legion of Midas, The Horde, Vorlons, the Hegemony, the Swarm, the Hive and the Goblins through setup and a round."""
+"""Children of Cog, Legion of Midas, The Horde, Vorlons, the Hegemony, the Swarm, the Hive, the Goblins and the Sentinels through setup and a round."""
 import random
 
 from Buttons.Draft import DraftButtons
@@ -6,10 +6,11 @@ from helpers.GamestateHelper import GamestateHelper
 from setup.GameInit import GameInit
 from tests.fakes import FakeChannel, FakeInteraction, buttons, reload
 
-FACTIONS = ["cog", "mid", "hor", "vor", "heg", "swa", "hiv", "gob"]
+FACTIONS = ["cog", "mid", "hor", "vor", "heg", "swa", "hiv", "gob", "sent"]
 NAMES = {"cog": "Children of Cog", "mid": "Legion of Midas", "hor": "The Horde",
-         "vor": "Vorlons", "heg": "Hegemony of the Highest Cushion", "swa": "The Swarm", "hiv": "The Hive", "gob": "Goblin Confederacy"}
-HOMES = {"cog": "256", "mid": "277", "hor": "288", "vor": "235", "heg": "276", "swa": "258", "hiv": "239", "gob": "249"}
+         "vor": "Vorlons", "heg": "Hegemony of the Highest Cushion", "swa": "The Swarm", "hiv": "The Hive", "gob": "Goblin Confederacy",
+         "sent": "The Sentinels"}
+HOMES = {"cog": "256", "mid": "277", "hor": "288", "vor": "235", "heg": "276", "swa": "258", "hiv": "239", "gob": "249", "sent": "219"}
 
 
 def find_button(channel, prefix):
@@ -23,19 +24,19 @@ def find_button(channel, prefix):
 
 def test_community5_factions_setup_and_first_round(games_dir, run, press):
     random.seed(0)
-    GameInit("Wave 5 first round", [[i, f"<@{i}>"] for i in range(1, 9)],
+    GameInit("Wave 5 first round", [[i, f"<@{i}>"] for i in range(1, 10)],
              "def", True, True, False, False, community_factions=True).create_game()
     game = GamestateHelper(None, "aeb1")
-    game.setup_techs_and_outer_rim(8, False, False)
+    game.setup_techs_and_outer_rim(9, False, False)
     game.gamestate["discTiles"] = ["mog", "sci", "mat", "cru"]
     game.gamestate["tile_deck_100"] = ["101", "102", "103", "104", "105", "106", "107"]
     game.update()
     channel = FakeChannel("aeb1-actions")
     interaction = FakeInteraction(channel, role_names=["aeb1"])
-    run(DraftButtons.generalSetup(interaction, game, [1, 2, 3, 4, 5, 6, 7, 8], FACTIONS))
+    run(DraftButtons.generalSetup(interaction, game, [1, 2, 3, 4, 5, 6, 7, 8, 9], FACTIONS))
 
     state = reload(game).gamestate
-    colors = {pid: state["players"][str(pid)]["color"] for pid in range(1, 9)}
+    colors = {pid: state["players"][str(pid)]["color"] for pid in range(1, 10)}
     for pid, key in enumerate(FACTIONS, 1):
         player = state["players"][str(pid)]
         assert player["name"].startswith(NAMES[key])
@@ -88,14 +89,14 @@ def test_community5_factions_setup_and_first_round(games_dir, run, press):
         assert state["board"][position]["owner"] in (color, 0)
         explored.append(position)
 
-    assert len(set(explored)) == 8
-    for pid in range(1, 9):
+    assert len(set(explored)) == 9
+    for pid in range(1, 10):
         player = reload(game).get_player(pid)
         assert player["explore_action_counters"] == 1
         assert len(player["owned_tiles"]) >= 1
     assert reload(game).gamestate["activePlayerColor"] == [colors[1]]
 
-    for pid in range(1, 9):
+    for pid in range(1, 10):
         press(channel, pid, f"FCID{colors[pid]}_passForRound")
     for pos, color in list(reload(game).gamestate.get("pendingDiscoveryResolutions", {}).items()):
         pid = next(pid for pid, player_color in colors.items() if player_color == color)
@@ -105,9 +106,9 @@ def test_community5_factions_setup_and_first_round(games_dir, run, press):
     assert final.gamestate["roundNum"] == 2
 
     # three more Nano techs each, so the round-1 render shows a filled tray
-    for pid in range(1, 9):
+    for pid in range(1, 10):
         player = final.get_player(pid)
         extra = [tech for tech in ["nar", "fud", "adr", "adl", "orb"] if tech not in player["nano_tech"]][:3]
         player["nano_tech"] += extra
     final.update()
-    assert all(len(reload(game).get_player(pid)["nano_tech"]) >= 3 for pid in range(1, 9))
+    assert all(len(reload(game).get_player(pid)["nano_tech"]) >= 3 for pid in range(1, 10))
