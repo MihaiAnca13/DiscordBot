@@ -2,6 +2,7 @@
 import pytest
 
 from Buttons.Upgrade import UpgradeButtons
+from commands.player_commands import PlayerCommands
 from helpers.CombatHelper import Combat
 from tests.fakes import (FakeInteraction, POS, buttons, offered_ids, player_helper, player_stats,
                          reload)
@@ -142,53 +143,92 @@ def roll(game, run, inter=None):
     return inter
 
 
-def test_a_missed_die_is_offered_one_free_reroll(make_game, no_random, quiet_combat, run):
-    game = fates_game(make_game, no_random, [2, 6])
-    inter = roll(game, run)
-    pending = game.gamestate["board"][POS]["lyraRerollPending"]
-    assert len(pending) == 1 and next(iter(pending.values()))["fates"]
+def pending_fates(game):
+    return game.gamestate["board"][POS].get("nineLivesPending", [])
 
-    run(Combat.resolveLyraReroll(game, inter, POS, next(iter(pending))))
+
+def click(game, run, entry, mode, inter):
+    helper = player_helper(game, "blue")
+    run(Combat.resolveNineLives(game, helper, inter, f"nineLives_{POS}_{mode}_{entry['token']}"))
+
+
+@pytest.mark.parametrize("parts, face, rerolled, die, damage", [
+    (["ioc", "hul"], 2, 6, "yellow", 1), (["ioc", "hul"], 6, 2, "yellow", 0), (["rican", "hul"], 5, 2, "pink", 0)])
+def test_any_damage_die_is_offered_one_free_reroll(make_game, no_random, quiet_combat, run,
+                                                   parts, face, rerolled, die, damage):
+    """A miss, a hit and a Rift die are all eligible."""
+    game = fates_game(make_game, no_random, [face, rerolled])
+    game.gamestate["players"]["1"]["interceptor_parts"] = parts
+    inter = roll(game, run)
+    [entry] = pending_fates(game)
+    assert entry["fates"] and entry["dieNum"] == face and entry["dieColor"] == die
+    assert "damage_tracker" not in game.gamestate["board"][POS]  # the die waits for the choice
+
+    click(game, run, entry, "reroll", inter)
 
     board = game.gamestate["board"][POS]
-    assert board["damage_tracker"]["red-int"] == 1
     assert board["fatesUsed"] == {"blue": "1"}
+    assert board.get("damage_tracker", {}).get("red-int", 0) == damage
     assert game.getPlayerObjectFromColor("blue")["colony_ships"] == 3  # unlike Lyra, it costs nothing
 
 
-def test_one_reroll_per_round_voids_the_other_prompts(make_game, no_random, quiet_combat, run):
-    game = fates_game(make_game, no_random, [2, 2, 2], ships=("blue-int", "blue-int"))
+def test_keeping_a_hit_assigns_it(make_game, no_random, quiet_combat, run):
+    game = fates_game(make_game, no_random, [6])
     inter = roll(game, run)
-    pending = game.gamestate["board"][POS]["lyraRerollPending"]
-    first, second = list(pending)
-
-    run(Combat.resolveLyraReroll(game, inter, POS, first))
-
-    assert not game.gamestate["board"][POS]["lyraRerollPending"]
-    run(Combat.resolveLyraReroll(game, inter, POS, second))
-    assert "already resolved" in inter.followup.sent[-1][0]
+    [entry] = pending_fates(game)
+    click(game, run, entry, "pass", inter)
+    assert game.gamestate["board"][POS]["damage_tracker"]["red-int"] == 1
+    assert "fatesUsed" not in game.gamestate["board"][POS]
 
 
-def test_the_reroll_comes_back_next_round_and_in_the_missile_round(make_game, no_random, quiet_combat, run):
-    used = {"fatesUsed": {"blue": "1"}, "engagementRound": 1}
-    game = fates_game(make_game, no_random, [2], extra=used)
-    roll(game, run)
-    assert not game.gamestate["board"][POS].get("lyraRerollPending")
+def test_one_reroll_per_round_voids_the_other_prompts(make_game, no_random, quiet_combat, run):
+    game = fates_game(make_game, no_random, [6, 6, 2], ships=("blue-int", "blue-int"))
+    inter = roll(game, run)
+    first, second = pending_fates(game)
 
-    game = fates_game(make_game, no_random, [2], extra={**used, "engagementRound": 2})
-    roll(game, run)
-    assert game.gamestate["board"][POS]["lyraRerollPending"]
-    assert Combat.fatesRound({"engagementRound": 4}, 99 + 2) == "missile"
-    assert Combat.fatesRound({"engagementRound": 4}, 2) == "4"
+    click(game, run, first, "reroll", inter)
+    click(game, run, second, "reroll", inter)  # the round's reroll is gone: the original 6 hits
+
+    board = game.gamestate["board"][POS]
+    assert board["damage_tracker"]["red-int"] == 1
 
 
 def test_only_the_sentinels_get_the_free_reroll(make_game, no_random, quiet_combat, run):
     game = fates_game(make_game, no_random, [2], faction="hyd")
     roll(game, run)
-    assert not game.gamestate["board"][POS].get("lyraRerollPending")
+    assert not pending_fates(game)
 
 
 def test_bombing_is_not_a_round(make_game, no_random, quiet_combat, run):
     game = fates_game(make_game, no_random, [2])
     assert not Combat.fatesAvailable(game, POS, "blue", 1000)
     assert Combat.fatesAvailable(game, POS, "blue", 4)
+
+
+def test_the_upgrade_command_gives_a_react_the_starbase_bonus(start_game, run):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.get_player(1)["passed"] = True
+    game.update()
+    cog = PlayerCommands(None)
+    run(cog.upgrade.callback(cog, FakeInteraction(channel, user_id=1)))
+    assert any(cid.startswith("FCIDblue_upgradeShip_2_") for cid in buttons(channel))
+
+
+def test_the_bonus_starbase_build_may_go_in_another_sector(start_game, press):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.add_tile("301", 0, "102", "blue")
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_buildShip_none_0_201_Interceptor")
+    finish = press(channel, 1, "FCIDblue_finishBuild_blue-int_3_201")
+    spend = next(cid for cid in buttons(channel) if cid.startswith("FCIDblue_spendMaterial_"))
+    paid = press(channel, 1, spend, finish.message)
+    done = next(child.custom_id for child in paid.message.edited["view"].children
+                if child.custom_id.startswith("FCIDblue_finishSpendForBuild_"))
+    press(channel, 1, done, paid.message)
+    assert "startBuild2_deleteMsg" in buttons(channel)
+    press(channel, 1, "startBuild2_deleteMsg")
+    cruiser = press(channel, 1, "FCIDblue_buildShip_none_0_301_Cruiser")
+    assert "cannot build any more" in cruiser.message.edited["content"]
+    starbase = press(channel, 1, "FCIDblue_buildShip_none_0_301_Starbase")
+    assert "Total cost so far" in starbase.message.edited["content"]

@@ -32,7 +32,8 @@ class BuildButtons:
         if suffix or player.get("pulsarBuild"):
             return 1
         if player.get("passed"):
-            return 1 + FactionData.starbase_react_bonus(player)  # Mobile Monasteries' Starbase unit
+            # Mobile Monasteries' extra Starbase unit may go in another sector
+            return max(0, 1 + FactionData.starbase_react_bonus(player) - player.get("buildsThisAction", 0))
         return BuildButtons.buildsLeft(player, FactionData.action_apt(player, "build"))
 
     @staticmethod
@@ -76,6 +77,7 @@ class BuildButtons:
         if "2" not in buttonID:
             player_helper.spend_influence_on_action("build")
             player_helper.stats["buildsThisAction"] = 0
+            player_helper.stats.pop("reactNeedsStarbase", None)
             player_helper.stats.pop("armadaBuiltClasses", None)
             # a Pulsar build finished without building never cleared its one-unit limit
             player_helper.stats.pop("pulsarBuild", None)
@@ -147,7 +149,7 @@ class BuildButtons:
         buildApt = BuildButtons.buildLimit(player, suffix)
         if len(build) >= buildApt or (
                 FactionData.starbase_react_bonus(player) and ship != "Starbase"
-                and any(not unit.endswith("-sb") for unit in build)):
+                and (player.get("reactNeedsStarbase") or any(not unit.endswith("-sb") for unit in build))):
             await interaction.message.edit(content=(f"You cannot build any more units. Current build is:\n"
                                                     f"{build} for {cost} materials."))
             return
@@ -439,6 +441,9 @@ class BuildButtons:
         player_helper.stats["buildsThisAction"] = player_helper.stats.get("buildsThisAction", 0) + len(build)
         if classes:
             player_helper.stats["armadaBuiltClasses"] = classes
+        # a react's non-Starbase unit leaves only the Starbase-only bonus activation, in any sector
+        player_helper.stats["reactNeedsStarbase"] = bool(
+            FactionData.starbase_react_bonus(player) and not any(u.endswith("-sb") for u in build))
         if Hive.has_queen(player) and queen in build:  # converting a ship into the Queen takes a full Build action
             player_helper.stats["buildsThisAction"] = max(FactionData.action_apt(player, "build"),
                                                            player_helper.stats["buildsThisAction"])
@@ -465,8 +470,7 @@ class BuildButtons:
                 player_helper.stats["pulsarBuild"] = False
                 game.update_player(player_helper)
         view2 = View()
-        if not player.get("passed") and not pulsar_build \
-                and BuildButtons.buildsLeft(player_helper.stats, buildApt) > 0:
+        if not pulsar_build and BuildButtons.buildLimit(player_helper.stats) > 0:
             view2.add_item(Button(label="Build Somewhere Else", style=discord.ButtonStyle.red,
                                   custom_id="startBuild2_deleteMsg"))
         if (FactionData.has(player, "regroup") and not player.get("passed")
