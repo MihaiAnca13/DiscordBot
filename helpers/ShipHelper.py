@@ -76,6 +76,8 @@ class PlayerShip(Ship):
         self.color = player["color"]
         self.ship_type = self.ship_type_fixer(ship_type)
         self.speed = player[f"base_{self.ship_type}_speed"]
+        # a printed Move on the blueprint itself (Mobile Monasteries' Starbase), before any drive part
+        self.range = player.get(f"base_{self.ship_type}_range", 0)
         self.energy = player[f"base_{self.ship_type}_nrg"]
         if FactionData.has(player, "soul_hunters"):
             self.energy += player.get("wraithSouls", 0)
@@ -122,7 +124,9 @@ class PlayerShip(Ship):
             return False
         return not any([self.range <= 0 and self.ship_type not in ["starbase", "orb"],
                         self.energy < 0,
-                        self.range > 0 and self.ship_type in ["starbase", "orb"]
+                        # only a drive part adds Move beyond the printed one, and only a Harvester may carry one
+                        self.range > self.player.get(f"base_{self.ship_type}_range", 0)
+                        and self.ship_type in ["starbase", "orb"]
                         and not (self.ship_type == "starbase" and FactionData.has(self.player, "harvester"))])
 
     def getJumpDrive(self):

@@ -28,6 +28,16 @@ def has(player, ability):
     return ability in of(player).get("abilities", [])
 
 
+def mobile_starbases(player):
+    """Whether this faction's Starbases can move (Harvester, Mobile Monasteries)."""
+    return has(player, "harvester") or has(player, "mobile_monasteries")
+
+
+def starbase_react_bonus(player):
+    """Mobile Monasteries: a react (Move, Build or Upgrade) gets one extra activation for Starbases only."""
+    return int(bool(player.get("passed")) and has(player, "mobile_monasteries"))
+
+
 TECH_TRACK = [-8, -6, -4, -3, -2, -1, 0, 0]
 TECH_TRACK_VP = [0, 0, 0, 0, 1, 2, 3, 5]
 CALL_TO_ARMS_MATERIALS = {"int": 1, "cru": 2, "drd": 3}

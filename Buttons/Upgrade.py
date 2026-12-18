@@ -357,8 +357,11 @@ class UpgradeButtons:
         view = View()
         used = set(player_helper.stats.get("battleFocusUsed", []))
         free_editor = discTileUpgrade == "free" and not cog_free
-        if actions > 0 and not player.get("passed") and (discTileUpgrade != "free" or free_editor):
+        bonus_only = FactionData.starbase_react_bonus(player) and discTileUpgrade == "dummy"
+        if actions > 0 and (not player.get("passed") or bonus_only) and (discTileUpgrade != "free" or free_editor):
             for ship2 in game.getShipsWithParts(player):
+                if bonus_only and ship2 != "starbase":
+                    continue
                 if (FactionData.has(player, "battle_focus") and not free_editor
                         and PlayerHelper.blueprint_key(ship2) in used):
                     continue

@@ -24,6 +24,15 @@ class BuildButtons:
         return max(0, build_apt - player.get("buildsThisAction", 0))
 
     @staticmethod
+    def unitsAllowed(player, suffix=""):
+        """Units this Build may still place: one for a react or Pulsar build, plus Mobile Monasteries' Starbase unit."""
+        if suffix or player.get("pulsarBuild"):
+            return 1
+        if player.get("passed"):
+            return 1 + FactionData.starbase_react_bonus(player)
+        return BuildButtons.buildsLeft(player, FactionData.action_apt(player, "build"))
+
+    @staticmethod
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                          buttonID: str, player_helper: PlayerHelper):
         tiles = game.get_owned_tiles(player)
@@ -93,11 +102,7 @@ class BuildButtons:
         view = View()
         view = BuildButtons.buildBuildButtonsView(interaction, "", 0, loc, view, player, game, suffix)
         await interaction.message.delete()
-        buildApt = FactionData.action_apt(player, "build")
-        if suffix or player.get("passed") or player.get("pulsarBuild"):
-            buildApt = 1
-        else:
-            buildApt = BuildButtons.buildsLeft(player, buildApt)
+        buildApt = BuildButtons.unitsAllowed(player, suffix)
         await interaction.channel.send(f"{player['player_name']}, you have {player['materials']} materials to "
                                        f"spend on up to {str(buildApt)} units in this system.", view=view)
 
@@ -110,12 +115,9 @@ class BuildButtons:
         loc = buttonID.split("_")[3]
         ship = str(buttonID.split("_")[4])
         suffix = BuildButtons.raidSuffix(buttonID)
-        buildApt = FactionData.action_apt(player, "build")
-        if suffix or player.get("passed") or player.get("pulsarBuild"):
-            buildApt = 1
-        else:
-            buildApt = BuildButtons.buildsLeft(player, buildApt)
-        if len(build) >= buildApt:
+        if len(build) >= BuildButtons.unitsAllowed(player, suffix) or (
+                FactionData.starbase_react_bonus(player) and ship != "Starbase"
+                and any(not unit.endswith("-sb") for unit in build)):
             await interaction.message.edit(content=(f"You cannot build any more units. Current build is:\n"
                                                     f"{build} for {cost} materials."))
             return
