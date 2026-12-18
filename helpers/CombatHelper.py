@@ -1211,7 +1211,8 @@ class Combat:
             ship = colorOrAI + "-" + shipType
             player = game.get_player_from_color(colorOrAI)
             shipModel = PlayerShip(game.gamestate["players"][player], shipType, pos)
-            if "pink" not in shipModel.dice:
+            if "pink" not in shipModel.dice and not FactionData.has(
+                    game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons"):
                 continue
             for target in game.damage_targets(pos, ship):
                 needed = shipModel.hull + 1 - game.ship_damage(pos, target)
@@ -1484,7 +1485,8 @@ class Combat:
         Carapace Shields dock the die by one before it can split."""
         total = Combat.translateColorToDamage(dieColor, face) + damage_bonus
         if (face == 6 and dieColor != "pink" and colorOrAI != "ai"
-                and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "built_for_war")):
+                and any(FactionData.has(game.getPlayerObjectFromColor(colorOrAI), ability)
+                        for ability in ("built_for_war", "goblin_weapons"))):
             total += 1
         if shielded:
             total = max(0, total - 1)
@@ -1616,6 +1618,7 @@ class Combat:
                 msg2 = "\n"
                 shipRiftBackfire = 0
                 bombed_interceptors = set()
+                goblin_blanks = 0
                 shielded = Carapace.engaged(game, pos, colorOrAI, shipModel.ship_type)
                 for x in range(ship[2]):
                     for die_index, die in enumerate(dice):
@@ -1663,11 +1666,21 @@ class Combat:
                         # A Rift miss can still backfire or be rerolled by Lyra.
                         for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total, x])
+                        # Goblin Weapons: a Blank on a non-Rift die costs the Goblins 1 Damage, pooled like Rift backfire
+                        if (random_number == 1 and die != "pink"
+                                and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons")):
+                            shipRiftBackfire += 1
+                            goblin_blanks += 1
                 if computerVal > 0:
                     msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal, shipModel)
                 if (FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "built_for_war")
                         and any(die[0] == 6 and die[2] != "pink" for die in dieNums)):
                     msg += "\nBuilt for War: each unmodified non-Rift 6 in this roll deals +1 damage."
+                if (FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons")
+                        and any(die[0] == 6 and die[2] != "pink" for die in dieNums)):
+                    msg += "\nGoblin Weapons: each non-Rift 6 in this roll deals +1 damage."
+                if goblin_blanks:
+                    msg += f"\nGoblin Weapons: {goblin_blanks} Blank(s) deal 1 damage each to the Goblins."
                 if spine_bonus:
                     gun = Combat.part_name(shipModel.ship_parts[cannon_index])
                     if spine_mode == "spinehit":
@@ -1682,7 +1695,7 @@ class Combat:
                     oldNumPeeps = len(Combat.findPlayersInTile(game, pos))
                     # A rift die defers the salvo's combat-end check, so every hit in
                     # the same salvo must defer too or the kill is declared twice.
-                    salvo_defer = is_wolf or any(die[2] == "pink" for die in dieNums)
+                    salvo_defer = is_wolf or any(die[2] == "pink" for die in dieNums) or goblin_blanks > 0
                     allocation = None
                     if auto:
                         # Pool this salvo the way the bot already allocates the AI's hits.
@@ -3809,6 +3822,10 @@ class Combat:
         ship_class = shipModel.ship_type if shipOwner != "ai" else shipType.replace("adv", "")
         damage_value = int(dieDam) if carapace_bypass else Carapace.incoming_damage(
             game, pos, shipOwner, ship_class, colorOrAI, int(dieDam))
+        # Fragile: each damage die that hits the Goblins does +1 (their own backfire is not a die that hit them)
+        if (shipOwner not in ("ai", colorOrAI) and damage_value > 0
+                and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "fragile")):
+            damage_value += 1
         with game.batch_save():
             damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
