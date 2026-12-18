@@ -1033,22 +1033,41 @@ class DrawHelper:
         top = 632 + 20  # marker 20px above the cells, as on INCOME
         context.paste(layout.crop((2370, 515, 3770, 625)), (2370, top - 5))
         draw = ImageDraw.Draw(context)
-        # Liberation Sans Narrow Bold (SIL OFL): closest bundled match to the board's condensed numerals
-        board_font = "images/resources/LiberationSansNarrow-Bold.ttf"
-        font = ImageFont.truetype(board_font, size=72)
+        digits = self.board_digits(layout)
         marked = player["science_pop_cubes"] - 1
         for i, value in enumerate(FactionData.income_track(player, "science")):
             x = 3753 - 106 * (i + 1)
             draw.rectangle([x, top, x + 100, top + 100], fill=(0, 0, 0, 255), outline=self.PINK,
-                           width=5 if i == marked else 3)
-            draw.text((x + 50, top + 50), str(value), fill=(255, 255, 255, 255), font=font, anchor="mm")
-            if i == marked:
-                draw.rectangle([x, top, x + 100, top + 100], outline=self.PINK, width=8)
+                           width=8 if i == marked else 3)
+            glyphs = [digits[c] for c in str(value)]
+            gx = x + 50 - (sum(g.width for g in glyphs) + 4 * (len(glyphs) - 1)) // 2
+            for g in glyphs:
+                context.paste(g, (gx, top + 50 - g.height // 2), mask=g)
+                gx += g.width + 4
+        board_font = "images/resources/LiberationSansNarrow-Bold.ttf"  # SIL OFL; the board art has no "S" to reuse
         label_font = ImageFont.truetype(board_font, size=40)
         draw.text((2355, top + 40), "SCIENCE", fill=self.PINK, font=label_font, anchor="rs")
         draw.line([(2235, top + 50), (2355, top + 50)], fill=self.PINK, width=2)
         icon = self.use_resized_image("images/resources/components/resourcesymbols/science.png", (30, 30))
         context.paste(icon, (3753 - 106 * (marked + 1) + 20, top - 20), mask=icon)
+
+    @staticmethod
+    def board_digits(layout):
+        """Digits cut from the printed INCOME numbers (7 from UPKEEP; 9 is the 6 turned), so the SCIENCE row
+        matches the board's lettering."""
+        def cut(box):
+            glyph = layout.crop(box).convert("RGBA")
+            whiteness = Image.eval(glyph.convert("L"), lambda v: max(0, min(255, (v - 110) * 3)))
+            white = Image.new("RGBA", glyph.size, (255, 255, 255, 255))
+            white.putalpha(whiteness)
+            return white.crop(whiteness.getbbox())
+        # INCOME cells 0, 2, 3, 4, 6, 8, and the 1 and 5 of "15"
+        cells = {"0": (2412, 545, 2432, 595), "2": (2518, 545, 2537, 595), "3": (2624, 545, 2643, 595),
+                 "4": (2728, 545, 2750, 595), "6": (2836, 545, 2855, 595), "8": (2945, 545, 2965, 595),
+                 "1": (3251, 545, 3264, 595), "5": (3272, 545, 3291, 595), "7": (3053, 695, 3075, 745)}
+        digits = {c: cut(box) for c, box in cells.items()}
+        digits["9"] = digits["6"].rotate(180)
+        return digits
 
     def display_upkeep_track_reference(self, player):
         context = Image.new("RGBA", (1890, 145), (0, 0, 0, 0))
