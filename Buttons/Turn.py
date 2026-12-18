@@ -89,6 +89,7 @@ class TurnButtons:
             return
         from helpers.CombatHelper import Combat
         from Buttons.Influence import InfluenceButtons
+        player.pop("freeTechOffer", None)
         await InfluenceButtons.declinePendingInfluence(game, player, interaction)
         nextPlayer = game.get_next_player(player)
         await game.updateNamesAndOutRimTiles(interaction)
@@ -774,7 +775,7 @@ class TurnButtons:
             player_helper.stats.pop("phaseSwappedThisAction", None)
         for key in ("midasBoost", "gnatsBuild", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "armadaBuiltClasses", "armadaMoves", "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
-                    "researchUpgrade", "exploreFinishMessage"):
+                    "researchUpgrade", "freeTechOffer", "exploreFinishMessage"):
             player_helper.stats.pop(key, None)
         game.update_player(player_helper)
         await TurnButtons.checkTraitor(game, player, interaction, player_helper)

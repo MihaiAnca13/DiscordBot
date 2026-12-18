@@ -1,4 +1,7 @@
 """Goblin Confederacy: Goblin Weapons, Fragile, Pest, Halve Science, 6:1 science trade, Buy 1 Get 1 Free."""
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
@@ -8,13 +11,13 @@ from Buttons.Turn import TurnButtons
 from helpers import FactionData
 from helpers.CombatHelper import Combat
 from helpers.PlayerHelper import PlayerHelper
-from tests.fakes import POS, FakeInteraction, buttons, player_stats
+from tests.fakes import POS, FakeInteraction, buttons, player_stats, reload
 
 
-def _combat(make_game, ships, attacker, defender, blue="gob"):
+def _combat(make_game, ships, attacker, defender, blue="gob", red="eri"):
     return make_game({
         "advanced_ai": 0, "wa_ai": 0, "player_count": 2, "activePlayerColor": ["blue"],
-        "players": {"1": player_stats(blue, color="blue"), "2": player_stats("eri", color="red")},
+        "players": {"1": player_stats(blue, color="blue"), "2": player_stats(red, color="red")},
         "board": {"101": {"owner": 0, "sector": 101, "disctile": 0, "player_ships": list(ships),
                           "attacker": attacker, "defender": defender, "engagementRound": 2}},
     }, game_id="aeb1")
@@ -103,7 +106,7 @@ def test_buy_one_get_one_free_offers_one_cheaper_tech_in_another_tray(make_game,
     offered = buttons(inter.channel)
     # military and grid at most 7; nothing for the same (nano) tray, nothing over the cost
     assert set(offered) == {"FCIDblue_getTech_plc_military_free", "FCIDblue_getTech_fus_grid_free",
-                            "FCIDblue_deleteMsg"}
+                            "FCIDblue_declineFreeTech"}
     run(ResearchButtons.getTech(game, player, PlayerHelper("1", player), inter, "getTech_fus_grid_free"))
     assert player["grid_tech"] == ["fus"] and player["science"] == 3  # free
     run(ResearchButtons.getTech(game, player, PlayerHelper("1", player), inter, "getTech_plc_military_free"))
@@ -112,11 +115,64 @@ def test_buy_one_get_one_free_offers_one_cheaper_tech_in_another_tray(make_game,
 
 def test_the_free_tech_offer_skips_techs_the_goblins_own(make_game, run):
     game = make_game({"players": {"1": player_stats("gob", science=10, grid_tech=["fus"])},
-                      "available_techs": ["plc", "fus", "orb"]})
+                      "available_techs": ["plc", "plc", "fus", "orb"]})
     player = game.gamestate["players"]["1"]
     inter = FakeInteraction()
     run(ResearchButtons.offerFreeSecondTech(game, player, inter, "nano", 7))
-    assert set(buttons(inter.channel)) == {"FCIDblue_getTech_plc_military_free", "FCIDblue_deleteMsg"}
+    offered = inter.channel.sent[0][1]["view"].children
+    assert [button.custom_id for button in offered] == [
+        "FCIDblue_getTech_plc_military_free", "FCIDblue_declineFreeTech"]
+
+
+@pytest.mark.parametrize("finish", ["declineFreeTech", "deleteMsg", "finishAction", "endTurn"])
+def test_free_tech_offer_expires_on_decline_or_turn_completion(start_game, run, press, finish):
+    game, channel = start_game(factions=["gob", "eri"])
+    with open("data/techs.json") as source:
+        game.gamestate["available_techs"] = list(json.load(source))
+    game.update()
+    run(ResearchButtons.offerFreeSecondTech(game, game.get_player(1), FakeInteraction(channel), "nano", 20))
+    assert len(channel.messages) > 1
+    stale_button = channel.sent[0][1]["view"].children[0].custom_id
+    decline = channel.message_with("FCIDblue_declineFreeTech")
+    if finish == "deleteMsg":
+        decline.components = [SimpleNamespace(children=[SimpleNamespace(label="Decline free tech")])]
+    press(channel, 1, f"FCIDblue_{finish}", decline)
+    assert "freeTechOffer" not in reload(game).get_player(1)
+    press(channel, 1, stale_button)
+    tech = stale_button.split("_")[2]
+    assert tech not in PlayerHelper("1", reload(game).get_player(1)).getTechs()
+
+
+@pytest.mark.parametrize("mode", ["manual", "auto", "lyra", "fates", "targets", "two_dice"])
+def test_split_damage_die_applies_fragile_once(make_game, run, press, quiet_combat, no_random, mode):
+    faction = {"lyra": "lyr", "fates": "sent"}.get(mode, "hyd")
+    game = _combat(make_game, ["blue-int", "red-drd"], "blue", "red", blue=faction, red="gob")
+    game.get_player(1).update(interceptor_parts=["anc", "fus", "nud", "empty"], military_tech=["ans"])
+    game.get_player(2)["dread_parts"] = ["imh"] * 5 + ["fus", "ioc", "nud"]
+    if mode == "targets":
+        game.gamestate["board"][POS]["player_ships"].append("red-drd")
+    if mode == "two_dice":
+        game.gamestate["board"][POS]["player_ships"].append("blue-int")
+    no_random([2, 6] if mode == "lyra" else [6, 6])
+    inter = FakeInteraction()
+    run(Combat.rollDice(game, "rollDice_101_blue_3_deleteMsg", inter, auto=mode == "auto"))
+    tile = game.gamestate["board"][POS]
+    if mode == "lyra":
+        token = next(iter(tile["lyraRerollPending"]))
+        run(Combat.resolveLyraReroll(game, inter, POS, token))
+    elif mode == "fates":
+        [entry] = tile["nineLivesPending"]
+        run(Combat.resolveNineLives(game, PlayerHelper("1", game.get_player(1)), inter,
+                                    f"nineLives_101_reroll_{entry['token']}"))
+    elif mode == "targets":
+        choices = [next(child.custom_id for child in kwargs["view"].children if "red-drd:1" in child.custom_id)
+                   for content, kwargs in inter.channel.sent if kwargs.get("view")]
+        assert len(choices) == 4
+        for choice in reversed(choices):
+            press(inter.channel, 1, choice)
+        assert reload(game).gamestate["board"][POS]["damage_tracker"]["red-drd"] == [0, 5]
+        return
+    assert tile["damage_tracker"]["red-drd"] == (10 if mode == "two_dice" else 5)
 
 
 def test_the_free_tech_is_named_in_its_message(make_game, run):

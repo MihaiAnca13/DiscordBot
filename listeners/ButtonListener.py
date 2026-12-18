@@ -48,7 +48,7 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives", "gnatsSacrifice",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
-                  "finishSetupResources", "placeHarvester", "harvesterResource")
+                  "finishSetupResources", "placeHarvester", "harvesterResource", "declineFreeTech")
 
 
 async def acknowledge(interaction):
@@ -232,6 +232,10 @@ class ButtonListener(commands.Cog):
                 getattr(button, "label", None) == "Save For Future Upgrade Action"
                 for row in interaction.message.components for button in getattr(row, "children", [])):
             customID = "saveDiscoveryPart"
+        elif customID == "deleteMsg" and any(
+                getattr(button, "label", None) == "Decline free tech"
+                for row in interaction.message.components for button in getattr(row, "children", [])):
+            customID = "declineFreeTech"
         if "deleteMsg" in customID:
             await interaction.message.delete()
         if customID == "showGame":
@@ -358,6 +362,10 @@ class ButtonListener(commands.Cog):
             task_result = await ResearchButtons.cheapestTech(game, player, player_helper, interaction, customID)
         elif customID.startswith("declineSetupTech"):
             task_result = await PreGameButtons.declineSetupTech(game, player, interaction)
+        elif customID == "declineFreeTech":
+            player.pop("freeTechOffer", None)
+            game.update_player(player_helper)
+            await interaction.message.delete()
         elif customID.startswith("placeWarpPortal"):
             await ResearchButtons.placeWarpPortal(interaction, game, player, customID)
             task_result = True

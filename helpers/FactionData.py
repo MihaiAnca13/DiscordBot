@@ -117,7 +117,7 @@ def orbital_cube_types(player):
 
 
 def science_trade_value(player):
-    """Resources paid per Science when trading for it (6 for the Goblins; not Spiral's science_trade_value), else the normal trade value."""
+    """Resources paid per Science: Goblins buy at 6:1; Spiral's science_trade_value is its selling rate."""
     return of(player).get("science_buy_value", player["trade_value"])
 
 

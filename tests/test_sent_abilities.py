@@ -4,7 +4,7 @@ import pytest
 from Buttons.Upgrade import UpgradeButtons
 from commands.player_commands import PlayerCommands
 from helpers.CombatHelper import Combat
-from tests.fakes import (FakeInteraction, POS, buttons, offered_ids, player_helper, player_stats,
+from tests.fakes import (FakeInteraction, POS, buttons, player_helper, player_stats,
                          reload)
 
 
@@ -103,13 +103,13 @@ def test_a_react_upgrade_adds_one_starbase_only_activation(start_game, run):
     game.update()
     state = reload(game)
     run(UpgradeButtons.chooseUpgrade(state, state.get_player(1), FakeInteraction(channel),
-                                    "chooseUpgrade_2_interceptor_empty_hul_3_dummy",
-                                    player_helper(state, "blue")))
+                                     "chooseUpgrade_2_interceptor_empty_hul_3_dummy",
+                                     player_helper(state, "blue")))
     assert [label for cid, label in buttons(channel).items() if "upgradeShip" in cid] == ["Starbase"]
     state = reload(game)
     run(UpgradeButtons.chooseUpgrade(state, state.get_player(1), FakeInteraction(channel),
-                                    "chooseUpgrade_1_starbase_empty_hul_3_dummy",
-                                    player_helper(state, "blue")))
+                                     "chooseUpgrade_1_starbase_empty_hul_3_dummy",
+                                     player_helper(state, "blue")))
     assert not any("upgradeShip" in cid for cid in buttons(channel))
 
 
@@ -119,9 +119,31 @@ def test_other_factions_react_upgrade_stays_a_single_activation(start_game, run)
     game.update()
     state = reload(game)
     run(UpgradeButtons.chooseUpgrade(state, state.get_player(1), FakeInteraction(channel),
-                                    "chooseUpgrade_2_cruiser_empty_hul_1_dummy",
-                                    player_helper(state, "blue")))
+                                     "chooseUpgrade_2_cruiser_empty_hul_1_dummy",
+                                     player_helper(state, "blue")))
     assert not any("upgradeShip" in cid for cid in buttons(channel))
+
+
+def test_changing_ship_cannot_bypass_starbase_only_bonus(start_game, press):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.get_player(1).update(passed=True, upgrade_apt=4)
+    game.update()
+    press(channel, 1, "FCIDblue_startUpgrade")
+    assert "FCIDblue_upgradeShip_2_interceptor_dummy" in buttons(channel)
+    press(channel, 1, "FCIDblue_upgradeShip_2_interceptor_dummy")
+    part = press(channel, 1, "FCIDblue_selectOldPart_2_interceptor_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_2_interceptor_empty_hul_3_dummy", part.message)
+    press(channel, 1, "FCIDblue_upgradeShip_1_starbase_dummy")
+    press(channel, 1, "FCIDblue_chooseDifferentShip_1_dummy")
+    offered = channel.sent[-1][1]["view"].children
+    assert [child.label for child in offered if "_upgradeShip_" in child.custom_id] == ["Starbase"]
+    rejected = press(channel, 1, "FCIDblue_chooseUpgrade_1_cruiser_empty_hul_2_dummy")
+    assert "Starbases only" in rejected.followup.sent[-1][0]
+    assert reload(game).get_player(1)["cruiser_parts"][2] == "empty"
+    press(channel, 1, "FCIDblue_upgradeShip_1_starbase_dummy")
+    part = press(channel, 1, "FCIDblue_selectOldPart_1_starbase_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_1_starbase_empty_hul_3_dummy", part.message)
+    assert reload(game).get_player(1)["upgrade_action_counters"] == 1
 
 
 def fates_game(make_game, no_random, rolls, ships=("blue-int",), faction="sent", extra=None):

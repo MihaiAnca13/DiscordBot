@@ -58,7 +58,6 @@ class BuildButtons:
         return bool(classes) and FactionData.has(player, "larval_hive") and no_orbital
 
     @staticmethod
-    @staticmethod
     async def startBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                          buttonID: str, player_helper: PlayerHelper):
         tiles = game.get_owned_tiles(player)

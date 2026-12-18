@@ -134,11 +134,12 @@ class PlayerShip(Ship):
         return not any([self.range <= 0 and self.ship_type not in ["starbase", "orb"]
                         and "shp" not in self.ship_parts,  # a shift port may become the cannon
                         self.energy < 0,
-                        # only a drive part adds Move beyond the printed one, and only a Harvester or Queen may carry one
+                        # Only a Harvester or Queen may add a drive beyond its printed Move.
                         self.range > self.player.get(f"base_{self.ship_type}_range", 0)
                         and self.ship_type in ["starbase", "orb"]
                         and not (self.ship_type == "starbase"
-                                 and (FactionData.has(self.player, "harvester") or FactionData.has(self.player, "queen")))])
+                                 and (FactionData.has(self.player, "harvester")
+                                      or FactionData.has(self.player, "queen")))])
 
     def getJumpDrive(self):
         return self.jumpdrive

@@ -1007,7 +1007,6 @@ class DrawHelper:
         #                              stroke_width=stroke_width, stroke_fill=stroke_color)
         return context
 
-
     SCIENCE_ROW_EXTRA = 135  # extra player-area height for the Goblin SCIENCE row
     PINK = (255, 192, 203, 255)
 
@@ -1029,7 +1028,6 @@ class DrawHelper:
 
     def draw_science_row(self, context, layout, player):
         """Goblin SCIENCE row: INCOME's cell strip and marker layout, pink, in the gap insert_science_row opened."""
-        extra = self.SCIENCE_ROW_EXTRA
         top = 632 + 20  # marker 20px above the cells, as on INCOME
         context.paste(layout.crop((2370, 515, 3770, 625)), (2370, top - 5))
         draw = ImageDraw.Draw(context)

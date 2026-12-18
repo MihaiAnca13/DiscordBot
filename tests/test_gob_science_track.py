@@ -3,7 +3,8 @@ from helpers.PlayerHelper import PlayerHelper
 
 
 def _player(faction, **fields):
-    player = {**FactionData.FACTIONS[faction], "player_name": "p", "science_pop_cubes": 7, "money_pop_cubes": 7, **fields}
+    player = {**FactionData.FACTIONS[faction], "player_name": "p",
+              "science_pop_cubes": 7, "money_pop_cubes": 7, **fields}
     return PlayerHelper(1, player)
 
 

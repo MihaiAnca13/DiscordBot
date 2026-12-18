@@ -289,6 +289,7 @@ class Combat:
         tile.pop("lyraRerollPending", None)
         tile.pop("lyraRerollToken", None)
         tile.pop("fatesUsed", None)
+        tile.pop("fragileDice", None)
         tile.pop("rolledSteps", None)
         tile.pop("currentSpeed", None)
         tile.pop("unresolvedHits", None)  # a leftover count would block every roll
@@ -857,15 +858,17 @@ class Combat:
             await HiveButtons.offerLocks(game, channel)  # a Queen death prompt follows its destruction message
 
     @staticmethod
-    def fragile_bonus(game: GamestateHelper, shipOwner, roller, damage):
+    def fragile_bonus(game: GamestateHelper, pos, shipOwner, roller, damage, die_id=None):
         """Fragile: each damage die that hits the Goblins does +1 (their own backfire is not a die that hit them)."""
         return int(shipOwner not in ("ai", roller) and damage > 0
-                   and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "fragile"))
+                   and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "fragile")
+                   and (die_id is None or f"{die_id}:{shipOwner}" not in
+                        game.gamestate["board"][pos].get("fragileDice", [])))
 
     @staticmethod
     async def offerHitPrompt(game: GamestateHelper, interaction: discord.Interaction, pos: str,
                              colorOrAI: str, hittableShips, dieNum: int, dieDam: int,
-                             counter=None, deferEnd: bool = False, reports=None):
+                             counter=None, deferEnd: bool = False, reports=None, die_id=None):
         """Offer one die's targets, or assign the hit when there is only one."""
         if not hittableShips:
             return
@@ -878,7 +881,7 @@ class Combat:
             applied = {(damage if bypass else Carapace.incoming_damage(
                 game, pos, ship.split("-")[0],
                 Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage))
-                + Combat.fragile_bonus(game, ship.split("-")[0], colorOrAI, damage)
+                + Combat.fragile_bonus(game, pos, ship.split("-")[0], colorOrAI, damage, die_id)
                 for ship in hittableShips}
             if len(applied) == 1:
                 dealt = f"You will deal {applied.pop()} damage."
@@ -888,6 +891,8 @@ class Combat:
             msg = (f"{interaction.user.mention}, choose what ship to hit with the die that rolled a {dieNum}."
                    f" {dealt} The bot has calculated that you can hit these ships.")
             suffix = f"_{counter}" if counter is not None else ""
+            if die_id is not None:
+                suffix += f"_die{die_id}"
             if deferEnd:
                 suffix += "_defer"
             view = Combat.targetChoiceView(
@@ -897,6 +902,8 @@ class Combat:
             game.setUnresolvedHits(game.gamestate["board"][pos].get("unresolvedHits", 0) + 1, pos)
         elif targets:
             buttonID = f"assignHitTo_{pos}_{colorOrAI}_{targets[0]}_{dieNum}_{dieDam}"
+            if die_id is not None:
+                buttonID += f"_die{die_id}"
             if deferEnd:
                 buttonID += "_defer"
             await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=deferEnd, reports=reports)
@@ -1696,7 +1703,7 @@ class Combat:
                         # A Rift miss can still backfire or be rerolled by Lyra.
                         for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total, x])
-                        # Goblin Weapons: a Blank on a non-Rift die costs the Goblins 1 Damage, pooled like Rift backfire
+                        # Pool non-Rift Goblin blanks with Rift backfire.
                         if (random_number == 1 and die != "pink"
                                 and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons")):
                             shipRiftBackfire += 1
@@ -1751,6 +1758,8 @@ class Combat:
                                             and die_source == cannon_index else 0)
                         computer_val = computerVal + hit_bonus
                         die_hits = [entry[1] for entry in dieNums if entry[4] == die_roll_id]
+                        die_id = (f"{colorOrAI}-{speed}-{tile.get('engagementRound', 1)}-{die_roll_id}"
+                                  if len(die_hits) > 1 else None)
                         hittableShips = []
                         # A die that cannot hit even before the shield penalty has no choice to make.
                         shield_choice = (incoming_shield and dieColor != "pink" and any(
@@ -1774,7 +1783,7 @@ class Combat:
                                 "dieNum": dieNum, "hits": die_hits, "dieColor": dieColor,
                                 "counter": counter, "ignore": ignoreShields,
                                 "damageBonus": die_damage_bonus, "split": len(die_hits) > 1,
-                                "shielded": shielded, "shipType": shipModel.ship_type})
+                                "shielded": shielded, "shipType": shipModel.ship_type, "dieId": die_id})
                             continue
                         if dieColor != "pink":
                             hittableShips = Combat.getOpponentUnitsThatCanBeHit(game, colorOrAI, player_ships,
@@ -1788,7 +1797,7 @@ class Combat:
                                     "dieNum": dieNum, "hits": die_hits, "dieColor": dieColor,
                                     "counter": counter, "ignore": ignoreShields,
                                     "damageBonus": die_damage_bonus, "split": len(die_hits) > 1,
-                                    "shielded": shielded, "shipType": shipModel.ship_type})
+                                    "shielded": shielded, "shipType": shipModel.ship_type, "dieId": die_id})
                                 continue
                             if all([dieNum + computer_val > 5,
                                     len(hittableShips) == 0,
@@ -1815,7 +1824,7 @@ class Combat:
                                         "split": len(die_hits) > 1 or speed == 1000,
                                         "shielded": shielded,
                                         "ignore": ignoreShields, "shipType": shipModel.ship_type,
-                                        "counter": counter})
+                                        "counter": counter, "dieId": die_id})
                                 continue
                         else:
                             if all([not auto,
@@ -1885,6 +1894,8 @@ class Combat:
                                     if ship is None:
                                         continue
                                     buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_{dieNum}_{dieDam}"
+                                    if die_id is not None:
+                                        buttonID += f"_die{die_id}"
                                     if salvo_defer:
                                         buttonID += "_defer"
                                     await Combat.assignHitTo(game, buttonID, interaction, False,
@@ -1892,7 +1903,7 @@ class Combat:
                                 else:
                                     await Combat.offerHitPrompt(game, interaction, pos, colorOrAI, hittableShips,
                                                                 dieNum, dieDam, counter=counter,
-                                                                deferEnd=salvo_defer, reports=reports)
+                                                                deferEnd=salvo_defer, reports=reports, die_id=die_id)
                                 deferredEnd = deferredEnd or salvo_defer
                     await Combat.sendCombatReports(interaction.channel, reports, game)
                     if shipRiftBackfire > 0:
@@ -2324,9 +2335,10 @@ class Combat:
 
     @staticmethod
     def fatesAvailable(game: GamestateHelper, pos: str, color: str, speed: int):
-        """Favour of the Fates: one free reroll of any damage die per Missile or Engagement Round (bombing is no round)."""
+        """Favour of the Fates: one free damage-die reroll per Missile or Engagement Round, excluding bombing."""
         tile = game.gamestate["board"][pos]
-        return (speed != 1000 and FactionData.has(game.getPlayerObjectFromColor(color), "favour_of_the_fates")
+        return (speed != 1000
+                and FactionData.has(game.getPlayerObjectFromColor(color), "favour_of_the_fates")
                 and tile.get("fatesUsed", {}).get(color) != Combat.fatesRound(tile, speed))
 
     @staticmethod
@@ -2384,6 +2396,7 @@ class Combat:
         dieNum = random.randint(1, 6)
         hits = Combat.die_damage(game, roller, entry["dieColor"], dieNum,
                                  entry["damageBonus"], entry["split"], entry["shielded"])
+        die_id = (entry.get("dieId") or f"lyra-{token}") if len(hits) > 1 else None
         await interaction.channel.send(
             f"{interaction.user.mention} rerolled a {entry['dieColor']} die with "
             f"a colony ship:"
@@ -2405,7 +2418,7 @@ class Combat:
                     "dieNum": dieNum, "hits": list(hits), "dieColor": entry["dieColor"],
                     "counter": entry.get("counter", 0), "ignore": entry["ignore"],
                     "damageBonus": entry["damageBonus"], "split": entry["split"],
-                    "shielded": entry["shielded"], "shipType": entry["shipType"]})
+                    "shielded": entry["shielded"], "shipType": entry["shipType"], "dieId": die_id})
             else:
                 for index, damage in enumerate(hits):
                     targets = Combat.getOpponentUnitsThatCanBeHit(
@@ -2415,7 +2428,7 @@ class Combat:
                         break
                     await Combat.offerHitPrompt(game, interaction, pos, roller, targets, dieNum,
                                                 damage, entry.get("counter", 0) + index,
-                                                deferEnd=True)
+                                                deferEnd=True, die_id=die_id)
         elif (FactionData.has(player, "reroll_dice_with_colony_ships")
               and player["colony_ships"] > 0):
             await Combat.offerLyraReroll(game, interaction, pos, entry)
@@ -2516,11 +2529,13 @@ class Combat:
                 dieNum = random.randint(1, 6)
                 hits = Combat.die_damage(game, entry["roller"], entry["dieColor"], dieNum,
                                          entry["damageBonus"], entry["split"], entry["shielded"])
+                ability = "used Favour of the Fates" if fates else "flipped a Colony Ship for Nine Lives"
                 await interaction.channel.send(
-                    f"{interaction.user.mention} {'used Favour of the Fates' if fates else 'flipped a Colony Ship for Nine Lives'}: the die that rolled"
+                    f"{interaction.user.mention} {ability}: the die that rolled"
                     f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])} is rerolled into a"
                     f" {Combat.die_face(interaction, entry['dieColor'], dieNum)}.")
         rift = entry["dieColor"] == "pink"
+        die_id = (entry.get("dieId") or f"nineLives-{token}") if len(hits) > 1 else None
         hit_face = (6 if dieNum > 3 else 1) if rift else dieNum
         hittable = Combat.getOpponentUnitsThatCanBeHit(
             game, entry["roller"], tile["player_ships"][:], hit_face, entry["computer"],
@@ -2546,7 +2561,7 @@ class Combat:
                         break
                     await Combat.offerHitPrompt(game, interaction, pos, entry["roller"], targets,
                                                 dieNum, damage, entry["counter"] + index,
-                                                deferEnd=True)
+                                                deferEnd=True, die_id=die_id)
         elif mode == "reroll":
             roller = game.getPlayerObjectFromColor(entry["roller"])
             if (entry["dieColor"] != "pink"
@@ -3840,6 +3855,7 @@ class Combat:
         ship = target.partition(":")[0]
         dieNum = buttonID.split("_")[4]
         dieDam = buttonID.split("_")[5]
+        die_id = next((part[3:] for part in buttonID.split("_")[6:] if part.startswith("die")), None)
         carapace_bypass = dieDam.endswith("!")
         dieDam = dieDam.rstrip("!")
         deferEnd = deferEnd or buttonID.endswith("_defer")
@@ -3899,8 +3915,11 @@ class Combat:
         ship_class = shipModel.ship_type if shipOwner != "ai" else shipType.replace("adv", "")
         damage_value = int(dieDam) if carapace_bypass else Carapace.incoming_damage(
             game, pos, shipOwner, ship_class, colorOrAI, int(dieDam))
-        damage_value += Combat.fragile_bonus(game, shipOwner, colorOrAI, damage_value)
+        bonus = Combat.fragile_bonus(game, pos, shipOwner, colorOrAI, damage_value, die_id)
+        damage_value += bonus
         with game.batch_save():
+            if bonus and die_id is not None:
+                tile.setdefault("fragileDice", []).append(f"{die_id}:{shipOwner}")
             damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
                 msg = (f"{interaction.user.mention} dealt {damage_value} damage to a"

@@ -22,6 +22,10 @@ def one_per_class_label(player):
     return "Armada Orders" if FactionData.has(player, "armada_orders") else "Battle Focus"
 
 
+def starbase_only_react(player, actions, mode):
+    return FactionData.starbase_react_bonus(player) and int(actions) == 1 and mode == "dummy"
+
+
 # (source, target) -> (ships spent, ships gained, materials gained)
 ADAPTIVE_SWAPS = {
     ("int", "cru"): (2, 1, 1),
@@ -111,6 +115,8 @@ class UpgradeButtons:
         image = await asyncio.to_thread(drawing.player_area, player)
         view = View()
         actions = str(FactionData.action_apt(player, "upgrade"))
+        if FactionData.starbase_react_bonus(player):
+            actions = "2"
         if not button:
             actions = "1"
         if action != "dum":
@@ -120,6 +126,8 @@ class UpgradeButtons:
             game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
         used = set(player.get("battleFocusUsed", []))
         for ship in game.getShipsWithParts(player):
+            if starbase_only_react(player, actions, discTileUpgrade) and ship != "starbase":
+                continue
             if (one_per_class(player) and discTileUpgrade != "free"
                     and PlayerHelper.blueprint_key(game.getShipShortName(ship)) in used):
                 continue
@@ -192,6 +200,9 @@ class UpgradeButtons:
         actions = customID.split("_")[1]
         ship = customID.split("_")[2]
         discTileUpgrade = customID.split("_")[3]
+        if starbase_only_react(player, actions, discTileUpgrade) and ship != "starbase":
+            await interaction.followup.send("The bonus react upgrade is for Starbases only.", ephemeral=True)
+            return
         # set by the part menu's Undo, so the parts image is not sent twice
         partsShown = "_partsShown" if customID.endswith("_partsShown") else ""
         if (one_per_class(player) and discTileUpgrade != "free"
@@ -328,6 +339,9 @@ class UpgradeButtons:
         newPart = customID.split("_")[4]
         discTileUpgrade = customID.split("_")[6]
         indexOfOldPart = customID.split("_")[5]
+        if starbase_only_react(player, actions, discTileUpgrade) and ship != "starbase":
+            await interaction.followup.send("The bonus react upgrade is for Starbases only.", ephemeral=True)
+            return
         cog_free = (discTileUpgrade == "free" and FactionData.has(player, "infinite_possibilities")
                     and player.get("infiniteUpgradeReturn") is not None)
         if cog_free and not player.get("infiniteUpgradeAvailable"):
@@ -380,7 +394,9 @@ class UpgradeButtons:
         undo = copy.deepcopy({k: v for k, v in player_helper.stats.items() if k != "upgradeUndo"})
         if not isFreeRemoval and newPart != oldPart and discTileUpgrade != "free":
             actions -= 1
-            if actions == FactionData.action_apt(player, "upgrade") - 1 and discTileUpgrade == "dummy":
+            if discTileUpgrade == "dummy" and (
+                    actions == FactionData.action_apt(player, "upgrade") - 1
+                    or starbase_only_react(player, actions, discTileUpgrade)):
                 player_helper.spend_influence_on_action("upgrade")
             if one_per_class(player) and discTileUpgrade == "dummy":
                 used = player_helper.stats.setdefault("battleFocusUsed", [])
@@ -413,7 +429,7 @@ class UpgradeButtons:
         view = View()
         used = set(player_helper.stats.get("battleFocusUsed", []))
         free_editor = discTileUpgrade == "free" and not cog_free
-        bonus_only = FactionData.starbase_react_bonus(player) and discTileUpgrade == "dummy"
+        bonus_only = starbase_only_react(player, actions, discTileUpgrade)
         if actions > 0 and (not player.get("passed") or bonus_only) and (discTileUpgrade != "free" or free_editor):
             for ship2 in game.getShipsWithParts(player):
                 if hive_free and ship2 != "starbase":

@@ -1,4 +1,4 @@
-"""Children of Cog, Legion of Midas, The Horde, Vorlons, the Hegemony, the Swarm, the Hive, the Goblins and the Sentinels through setup and a round."""
+"""Community factions from Children of Cog through the Sentinels: setup and a first round."""
 import random
 
 from Buttons.Draft import DraftButtons
@@ -8,9 +8,10 @@ from tests.fakes import FakeChannel, FakeInteraction, buttons, reload
 
 FACTIONS = ["cog", "mid", "hor", "vor", "heg", "swa", "hiv", "gob", "sent"]
 NAMES = {"cog": "Children of Cog", "mid": "Legion of Midas", "hor": "The Horde",
-         "vor": "Vorlons", "heg": "Hegemony of the Highest Cushion", "swa": "The Swarm", "hiv": "The Hive", "gob": "Goblin Confederacy",
-         "sent": "The Sentinels"}
-HOMES = {"cog": "256", "mid": "277", "hor": "288", "vor": "235", "heg": "276", "swa": "258", "hiv": "239", "gob": "249", "sent": "219"}
+         "vor": "Vorlons", "heg": "Hegemony of the Highest Cushion", "swa": "The Swarm", "hiv": "The Hive",
+         "gob": "Goblin Confederacy", "sent": "The Sentinels"}
+HOMES = {"cog": "256", "mid": "277", "hor": "288", "vor": "235", "heg": "276",
+         "swa": "258", "hiv": "239", "gob": "249", "sent": "219"}
 
 
 def find_button(channel, prefix):

@@ -162,13 +162,14 @@ class ResearchButtons:
         """Buy 1 Get 1 Free: a second tech in a different tray costing no more than the first, for free."""
         if not FactionData.has(player, "buy_one_get_one"):
             return
+        player.pop("freeTechOffer", None)
         with open("data/techs.json", "r") as f:
             tech_data = json.load(f)
         styles = {"military": discord.ButtonStyle.red, "grid": discord.ButtonStyle.green,
                   "nano": discord.ButtonStyle.blurple}
         buttons = []
         owned = player["military_tech"] + player["grid_tech"] + player["nano_tech"]
-        for tech in game.gamestate["available_techs"]:
+        for tech in dict.fromkeys(game.gamestate["available_techs"]):
             details = tech_data.get(tech)
             if not details or tech in owned:
                 continue
@@ -181,13 +182,14 @@ class ResearchButtons:
                     buttons.append((cost, Button(label=f"{details['name']} ({cost}) - {tray.capitalize()}",
                                                  style=styles[tray],
                                                  custom_id=f"FCID{player['color']}_getTech_{tech}_{tray}_free")))
+        if buttons:
+            player["freeTechOffer"] = {"tray": first_tray, "max_cost": first_cost}
+        game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
         if not buttons:
             return
-        player["freeTechOffer"] = {"tray": first_tray, "max_cost": first_cost}
-        game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
         buttons = [button for _cost, button in sorted(buttons, key=lambda entry: entry[0])]
         buttons.append(Button(label="Decline free tech", style=discord.ButtonStyle.red,
-                              custom_id=f"FCID{player['color']}_deleteMsg"))
+                              custom_id=f"FCID{player['color']}_declineFreeTech"))
         for start in range(0, len(buttons), 25):
             view = View()
             for button in buttons[start:start + 25]:

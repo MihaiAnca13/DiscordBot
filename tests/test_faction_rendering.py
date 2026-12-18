@@ -231,6 +231,10 @@ def test_faction_rendering(start_game, monkeypatch, faction):
         assert [path for path in loaded if "/technology/" in path] == [
             "images/resources/components/technology/nano/tech_nano_robots.png",
             "images/resources/components/technology/rare/tech_absorption_shield.png"]
+    if faction == "sent":
+        starbase_icon = (4061 + 112, 110, 4061 + 150, 146)  # drawn from the Cruiser's drive icon
+        cruiser_icon = (2800 + 112, 110, 2800 + 150, 146)
+        assert image.crop(starbase_icon).tobytes() == image.crop(cruiser_icon).tobytes()
     if faction == "heg":
         game.gamestate["board"]["000"]["owner"] = player["color"]
         drawing.player_area(player)
@@ -309,12 +313,3 @@ def test_damage_markers_follow_individual_ships(start_game):
     second = drawing.board_tile_image("201")
 
     assert ImageChops.difference(first.convert("RGB"), second.convert("RGB")).getbbox() is not None
-
-
-@pytest.mark.render
-def test_the_starbase_blueprint_shows_its_printed_move(start_game):
-    game, _channel = start_game(factions=["sent", "eri"])
-    image = DrawHelper(game.gamestate).player_area(game.get_player(1))
-    starbase_icon = (4061 + 112, 110, 4061 + 150, 146)  # drawn from the Cruiser's drive icon
-    cruiser_icon = (2800 + 112, 110, 2800 + 150, 146)
-    assert image.crop(starbase_icon).tobytes() == image.crop(cruiser_icon).tobytes()
