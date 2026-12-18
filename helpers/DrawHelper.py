@@ -1033,7 +1033,9 @@ class DrawHelper:
         top = 632 + 20  # marker 20px above the cells, as on INCOME
         context.paste(layout.crop((2370, 515, 3770, 625)), (2370, top - 5))
         draw = ImageDraw.Draw(context)
-        font = ImageFont.truetype("images/resources/arial.ttf", size=64)
+        # Liberation Sans Narrow Bold (SIL OFL): closest bundled match to the board's condensed numerals
+        board_font = "images/resources/LiberationSansNarrow-Bold.ttf"
+        font = ImageFont.truetype(board_font, size=72)
         marked = player["science_pop_cubes"] - 1
         for i, value in enumerate(FactionData.income_track(player, "science")):
             x = 3753 - 106 * (i + 1)
@@ -1042,10 +1044,9 @@ class DrawHelper:
             draw.text((x + 50, top + 50), str(value), fill=(255, 255, 255, 255), font=font, anchor="mm")
             if i == marked:
                 draw.rectangle([x, top, x + 100, top + 100], outline=self.PINK, width=8)
-        label_font = ImageFont.truetype("images/resources/arial.ttf", size=24)
-        draw.text((2262, top + 40), "SCIENCE", fill=self.PINK, font=label_font, anchor="ls",
-                  stroke_width=1, stroke_fill=self.PINK)
-        draw.line([(2262, top + 50), (2365, top + 50)], fill=self.PINK, width=2)
+        label_font = ImageFont.truetype(board_font, size=40)
+        draw.text((2355, top + 40), "SCIENCE", fill=self.PINK, font=label_font, anchor="rs")
+        draw.line([(2235, top + 50), (2355, top + 50)], fill=self.PINK, width=2)
         icon = self.use_resized_image("images/resources/components/resourcesymbols/science.png", (30, 30))
         context.paste(icon, (3753 - 106 * (marked + 1) + 20, top - 20), mask=icon)
 
