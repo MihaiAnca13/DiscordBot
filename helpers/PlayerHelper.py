@@ -287,17 +287,17 @@ class PlayerHelper:
             return self.stats["colony_ships"]
 
     def materials_income(self):
-        track = self.stats["population_track"]
+        track = FactionData.income_track(self.stats, "material")
         cubes = self.stats["material_pop_cubes"]
         return track[cubes - 1]
 
     def science_income(self):
-        track = self.stats["population_track"]
+        track = FactionData.income_track(self.stats, "science")
         cubes = self.stats["science_pop_cubes"]
         return track[cubes - 1]
 
     def money_income(self):
-        track = self.stats["population_track"]
+        track = FactionData.income_track(self.stats, "money")
         cubes = self.stats["money_pop_cubes"]
         return track[cubes - 1]
 

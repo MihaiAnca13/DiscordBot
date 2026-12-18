@@ -955,7 +955,7 @@ class DrawHelper:
         ]
         draw = ImageDraw.Draw(context)  
         def draw_resourceCube(context, pop_path, amount_key):
-            population_track = player["population_track"]
+            population_track = FactionData.income_track(player, amount_key.split("_")[0])
             amount_index = player[amount_key] - 1
             if 0 <= amount_index < len(population_track):
                 population_value = population_track[amount_index]
@@ -980,7 +980,7 @@ class DrawHelper:
 
         def draw_resource(context, img_path, amount_key, position):
             image = self.use_resized_image(img_path, (30, 30))
-            population_track = player["population_track"]
+            population_track = FactionData.income_track(player, amount_key.split("_")[0])
             amount_index = player[amount_key] - 1
             if 0 <= amount_index < len(population_track):
                 population_value = population_track[amount_index]
@@ -989,6 +989,8 @@ class DrawHelper:
             ind = spaces.index(population_value) + 1
             context.paste(image, (position[0] + 1330 - 106 * ind, position[1]))
 
+        if "science_population_track" in FactionData.of(player):  # drawn on its own row
+            resources = resources[:2]
         for img_path, color_path, amount_key, position in resources:
             draw_resourceCube(context, color_path, amount_key)
         for img_path, color_path, amount_key, position in resources:
@@ -1005,6 +1007,23 @@ class DrawHelper:
         #                              stroke_width=stroke_width, stroke_fill=stroke_color)
         return context
 
+
+    def display_science_track_reference(self, player):
+        """Goblin science wheel: a SCIENCE row under INCOME, same cell spacing, with the science marker on it."""
+        context = Image.new("RGBA", (1890, 28), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(context)
+        font = ImageFont.truetype("images/resources/arial.ttf", size=24)
+        pink = (255, 192, 203, 255)
+        draw.text((14, 12), "SCIENCE", fill=pink, font=font, anchor="lm")
+        track = FactionData.income_track(player, "science")
+        marked = player["science_pop_cubes"] - 1
+        for i, value in enumerate(track):
+            x = 200 + 1315 - 106 * (i + 1)
+            draw.rectangle([x, 0, x + 100, 23], outline=pink, width=5 if i == marked else 2)
+            draw.text((x + 50, 12), str(value), fill=(255, 255, 255, 255), font=font, anchor="mm")
+        icon = self.use_resized_image("images/resources/components/resourcesymbols/science.png", (22, 22))
+        context.paste(icon, (200 + 1315 - 106 * (marked + 1) + 4, 3), mask=icon)
+        return context
 
     def display_upkeep_track_reference(self, player):
         context = Image.new("RGBA", (1890, 145), (0, 0, 0, 0))
@@ -1313,7 +1332,12 @@ class DrawHelper:
             process_tech(player["grid_tech"], "grid", sizeOfTech+30)
             process_tech(player["military_tech"], "military", 20)
         context3 = self.display_upkeep_track_reference(player)
-        context.paste(context3, (2130, 643), mask=context3)
+        has_science_row = "science_population_track" in FactionData.of(player)
+        # the SCIENCE row needs the strip under INCOME, so UPKEEP drops by 25 (its bottom edge is at 782 of 800)
+        context.paste(context3, (2130, 643 + 25 * has_science_row), mask=context3)
+        if has_science_row:
+            context4 = self.display_science_track_reference(player)
+            context.paste(context4, (2238, 627), mask=context4)
         context2 = self.display_cube_track_reference(player)
         context.paste(context2, (2438, 500),mask=context2)
 

@@ -458,7 +458,7 @@ def faction_references(community_factions=True):
                          " on a Blank (a 1).",
                          "- **Fragile:** Each Damage Dice which hits does +1 Damage vs Goblins.",
                          "- **Pest:** Goblins may NOT take Minor Alliances (Minor Species).",
-                         "- **Move:** 3 activations. **Science production wheel:** printed on the physical board, not tracked here.",
+                         "- **Move:** 3 activations. **Science production wheel:** 16/14/12/11/9/8/7/6/5/4/3/2/0.",
                          "- Ships cost 1 less (2/4/7/2); Interceptors and Starbases have 1 less Initiative."
                          " Research Discounts are 1 less.",
                          "- Trade 3:1, but 6:1 to Science.",

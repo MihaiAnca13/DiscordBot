@@ -159,3 +159,11 @@ def starting_sector_line(faction_key, sectors):
             if count:
                 planets.append(f"{count} {icon} {prefix}{label}")
     return "- Starting sector planets: " + ", ".join(planets)
+
+
+def income_track(player, resource):
+    """The income wheel for a resource: Goblins have their own science wheel; old saves predate it."""
+    row = of(player)
+    if resource == "science":
+        return row.get("science_population_track", row["population_track"])
+    return row["population_track"]

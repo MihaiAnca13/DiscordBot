@@ -472,7 +472,7 @@ class InfluenceButtons:
             return
         cubes = p1[f"{pop}_pop_cubes"]
         player = game.getPlayerObjectFromColor(p1["color"])
-        oldIncome = player["population_track"][player[f"{pop}_pop_cubes"] - 1]
+        oldIncome = FactionData.income_track(player, pop)[player[f"{pop}_pop_cubes"] - 1]
         if cubes > 12:
             await interaction.channel.send(f"The {pop} track is full. Cannot add more cubes to this track.")
             return
@@ -481,7 +481,7 @@ class InfluenceButtons:
         if before is not None:
             Hive.record_harvest_changes(p1, before)
             game.update()
-        income = player["population_track"][player[f"{pop}_pop_cubes"] - 1]
+        income = FactionData.income_track(player, pop)[player[f"{pop}_pop_cubes"] - 1]
         await interaction.channel.send(f"{p1['player_name']} added 1 {pop.replace('adv', '')}"
                                        f" population back to its track. "
                                        f"Income went from {oldIncome} to {income}.")

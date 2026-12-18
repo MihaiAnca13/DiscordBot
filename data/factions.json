@@ -5200,6 +5200,21 @@
                         2,
                         0
                 ],
+                "science_population_track": [
+                        16,
+                        14,
+                        12,
+                        11,
+                        9,
+                        8,
+                        7,
+                        6,
+                        5,
+                        4,
+                        3,
+                        2,
+                        0
+                ],
                 "military_tech": [],
                 "grid_tech": [
                         "gas"
