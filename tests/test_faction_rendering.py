@@ -188,7 +188,7 @@ def test_faction_rendering(start_game, monkeypatch, faction):
 
     drawing = DrawHelper(game.gamestate)
     image = drawing.player_area(player)
-    assert image.size == (5000, 800)
+    assert image.size == (5000, 800 + (DrawHelper.SCIENCE_ROW_EXTRA if faction == "gob" else 0))
     player_labels = list(labels)
     home = drawing.board_tile_image("201")
     assert home.size == (1024, 890)

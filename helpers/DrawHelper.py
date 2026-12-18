@@ -1008,22 +1008,46 @@ class DrawHelper:
         return context
 
 
-    def display_science_track_reference(self, player):
-        """Goblin science wheel: a SCIENCE row under INCOME, same cell spacing, with the science marker on it."""
-        context = Image.new("RGBA", (1890, 28), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(context)
-        font = ImageFont.truetype("images/resources/arial.ttf", size=24)
-        pink = (255, 192, 203, 255)
-        draw.text((14, 12), "SCIENCE", fill=pink, font=font, anchor="lm")
-        track = FactionData.income_track(player, "science")
-        marked = player["science_pop_cubes"] - 1
-        for i, value in enumerate(track):
-            x = 200 + 1315 - 106 * (i + 1)
-            draw.rectangle([x, 0, x + 100, 23], outline=pink, width=5 if i == marked else 2)
-            draw.text((x + 50, 12), str(value), fill=(255, 255, 255, 255), font=font, anchor="mm")
-        icon = self.use_resized_image("images/resources/components/resourcesymbols/science.png", (22, 22))
-        context.paste(icon, (200 + 1315 - 106 * (marked + 1) + 4, 3), mask=icon)
+    SCIENCE_ROW_EXTRA = 135  # extra player-area height for the Goblin SCIENCE row
+    PINK = (255, 192, 203, 255)
+
+    def insert_science_row(self, context, layout):
+        """Goblin: grow the canvas, shift the UPKEEP art down, and open a gap under INCOME for the SCIENCE row."""
+        extra = self.SCIENCE_ROW_EXTRA
+        grown = Image.new("RGBA", (context.width, context.height + extra), (0, 0, 0, 255))
+        grown.paste(context, (0, 0))
+        context = grown
+        # the printed bottom edge moves to the new bottom; the UPKEEP art (right of the left panel, left of the
+        # reputation track) moves with it so its drawn discs still line up
+        edge = layout.crop((0, 785, layout.width, layout.height))
+        context.paste((0, 0, 0, 255), (0, 785, context.width, 800))
+        context.paste(edge, (0, 785 + extra))
+        section = (2230, 632, 3790, 785)
+        context.paste((0, 0, 0, 255), section)
+        context.paste(layout.crop(section), (section[0], section[1] + extra))
         return context
+
+    def draw_science_row(self, context, layout, player):
+        """Goblin SCIENCE row: INCOME's cell strip and marker layout, pink, in the gap insert_science_row opened."""
+        extra = self.SCIENCE_ROW_EXTRA
+        top = 632 + 20  # marker 20px above the cells, as on INCOME
+        context.paste(layout.crop((2370, 515, 3770, 625)), (2370, top - 5))
+        draw = ImageDraw.Draw(context)
+        font = ImageFont.truetype("images/resources/arial.ttf", size=64)
+        marked = player["science_pop_cubes"] - 1
+        for i, value in enumerate(FactionData.income_track(player, "science")):
+            x = 3753 - 106 * (i + 1)
+            draw.rectangle([x, top, x + 100, top + 100], fill=(0, 0, 0, 255), outline=self.PINK,
+                           width=5 if i == marked else 3)
+            draw.text((x + 50, top + 50), str(value), fill=(255, 255, 255, 255), font=font, anchor="mm")
+            if i == marked:
+                draw.rectangle([x, top, x + 100, top + 100], outline=self.PINK, width=8)
+        label_font = ImageFont.truetype("images/resources/arial.ttf", size=24)
+        draw.text((2262, top + 40), "SCIENCE", fill=self.PINK, font=label_font, anchor="ls",
+                  stroke_width=1, stroke_fill=self.PINK)
+        draw.line([(2262, top + 50), (2365, top + 50)], fill=self.PINK, width=2)
+        icon = self.use_resized_image("images/resources/components/resourcesymbols/science.png", (30, 30))
+        context.paste(icon, (3753 - 106 * (marked + 1) + 20, top - 20), mask=icon)
 
     def display_upkeep_track_reference(self, player):
         context = Image.new("RGBA", (1890, 145), (0, 0, 0, 0))
@@ -1168,6 +1192,9 @@ class DrawHelper:
         layout_path = f"images/resources/components/layouts/player_layout.png"
         layout_image = self.use_image(layout_path)
         context.paste(layout_image, (0,0))
+        has_science_row = "science_population_track" in FactionData.of(player)
+        if has_science_row:
+            context = self.insert_science_row(context, layout_image)
         referenceX = 140
         border = 5
         pop_path = f"images/resources/components/all_boards/popcube_{player['color']}.png"
@@ -1332,12 +1359,9 @@ class DrawHelper:
             process_tech(player["grid_tech"], "grid", sizeOfTech+30)
             process_tech(player["military_tech"], "military", 20)
         context3 = self.display_upkeep_track_reference(player)
-        has_science_row = "science_population_track" in FactionData.of(player)
-        # the SCIENCE row needs the strip under INCOME, so UPKEEP drops by 25 (its bottom edge is at 782 of 800)
-        context.paste(context3, (2130, 643 + 25 * has_science_row), mask=context3)
+        context.paste(context3, (2130, 643 + self.SCIENCE_ROW_EXTRA * has_science_row), mask=context3)
         if has_science_row:
-            context4 = self.display_science_track_reference(player)
-            context.paste(context4, (2238, 627), mask=context4)
+            self.draw_science_row(context, layout_image, player)
         context2 = self.display_cube_track_reference(player)
         context.paste(context2, (2438, 500),mask=context2)
 
@@ -1808,7 +1832,8 @@ class DrawHelper:
         def create_player_area():
             pCount = len(self.gamestate["players"])
             pLength = 850
-            player_area_length = pCount * pLength
+            player_area_length = pCount * pLength + self.SCIENCE_ROW_EXTRA * sum(
+                "science_population_track" in FactionData.of(p) for p in self.gamestate["players"].values())
             # if pCount > 6:
             #     player_area_length = 2250
             width = 5420 #if (pCount != 2 and pCount != 4) else 2980
@@ -1829,7 +1854,7 @@ class DrawHelper:
                 #     text_drawable_image.text((x, y), username, color, font=font,
                 #                              stroke_width=stroke_width, stroke_fill=stroke_color)
                 context2.paste(player_image, (x, y), mask=player_image)
-                y +=pLength
+                y += pLength + player_image.height - 800  # taller (Goblin) areas push the next one down
                 #count += 1
                 # if count % 2 == 0 and pCount == 4:
                 #     x = 100
@@ -1925,7 +1950,9 @@ class DrawHelper:
     async def show_stats(self):
         def create_player_area():
             pCount = len(self.gamestate["players"])
-            player_area_length = 1500 if pCount > 3 else 750
+            row_extra = self.SCIENCE_ROW_EXTRA * any("science_population_track" in FactionData.of(p)
+                                                     for p in self.gamestate["players"].values())
+            player_area_length = (1500 if pCount > 3 else 750) + row_extra * (2 if pCount > 3 else 1)
             width = 4420 if (pCount != 2 and pCount != 4) else 2980
             context2 = Image.new("RGBA", (width, player_area_length), (0, 0, 0, 255))
             x, y, count = 100, 50, 0
@@ -1947,10 +1974,10 @@ class DrawHelper:
                 count += 1
                 if count % 2 == 0 and pCount == 4:
                     x = 100
-                    y += 700
+                    y += 700 + row_extra
                 elif count % 3 == 0 and pCount != 4:
                     x = 100
-                    y += 700
+                    y += 700 + row_extra
                 else:
                     x += 1440
             return context2
