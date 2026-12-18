@@ -31,7 +31,8 @@ class ResearchButtons:
 
     @staticmethod
     async def handle_specific_tech_selection(interaction: discord.Interaction, game: GamestateHelper,
-                                             player, player_helper: PlayerHelper, tech_details, tech_type, tech):
+                                             player, player_helper: PlayerHelper, tech_details, tech_type, tech,
+                                             free=False):
         pending_task = True
         is_setup = [game.get_player_from_color(player["color"]), "setup_tech"] in game.preGameTasks()
         cost = ResearchButtons.calculate_cost(tech_details, tech_type, player)
@@ -54,14 +55,16 @@ class ResearchButtons:
         await interaction.channel.send(f"{player['player_name']} acquired the tech {tech_details['name']}.{pricing}",
                                        file=image)
         player_helper.specifyDetailsOfAction(f"Researched {tech_details['name']}.")
-        if player["science"] >= cost:
+        if free:
+            pass
+        elif player["science"] >= cost:
             msg = player_helper.adjust_science(-cost)
             game.update_player(player_helper)
             await interaction.channel.send(msg)
         else:
             paid = min(cost, player["science"])
             view = View()
-            trade_value = player['trade_value']
+            trade_value = FactionData.science_trade_value(player)
             val = paid
             for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
                                                 ("money", discord.ButtonStyle.blurple)]:
@@ -70,7 +73,7 @@ class ResearchButtons:
                     val += player[resource_type] // trade_value * ratio
                     view.add_item(Button(label=f"Pay {trade_value} {resource_type.capitalize()}",
                                          style=button_style,
-                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}"))
+                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}_{trade_value}"))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label="Get 1 Science", style=discord.ButtonStyle.red, emoji=emojiC,
@@ -145,8 +148,50 @@ class ResearchButtons:
                 game, game.getLocationFromID(player["home_planet"]), interaction, player)
             if offered:
                 pending_task = "discovery_tile"
+        if not free and not is_setup:
+            await ResearchButtons.offerFreeSecondTech(game, player, interaction, tech_type, cost)
         await ResearchButtons.offerAncientInstinctUpgrade(game, player, interaction, tech, tech_details)
         return pending_task
+
+    @staticmethod
+    async def offerFreeSecondTech(game: GamestateHelper, player, interaction: discord.Interaction,
+                                  first_tray: str, first_cost: int):
+        """Buy 1 Get 1 Free: a second tech in a different tray costing no more than the first, for free."""
+        if not FactionData.has(player, "buy_one_get_one"):
+            return
+        with open("data/techs.json", "r") as f:
+            tech_data = json.load(f)
+        styles = {"military": discord.ButtonStyle.red, "grid": discord.ButtonStyle.green,
+                  "nano": discord.ButtonStyle.blurple}
+        buttons = []
+        for tech in game.gamestate["available_techs"]:
+            details = tech_data.get(tech)
+            if not details:
+                continue
+            trays = ("military", "grid", "nano") if details["track"] == "any" else (details["track"],)
+            for tray in trays:
+                if tray == first_tray or len(player[f"{tray}_tech"]) >= FactionData.tech_track_max(player):
+                    continue
+                cost = ResearchButtons.calculate_cost(details, tray, player)
+                if cost <= first_cost:
+                    buttons.append((cost, Button(label=f"{details['name']} ({cost}) - {tray.capitalize()}",
+                                                 style=styles[tray],
+                                                 custom_id=f"FCID{player['color']}_getTech_{tech}_{tray}_free")))
+        if not buttons:
+            return
+        player["freeTechOffer"] = {"tray": first_tray, "max_cost": first_cost}
+        game.update_player(PlayerHelper(game.get_player_from_color(player["color"]), player))
+        buttons = [button for _cost, button in sorted(buttons, key=lambda entry: entry[0])]
+        buttons.append(Button(label="Decline free tech", style=discord.ButtonStyle.red,
+                              custom_id=f"FCID{player['color']}_deleteMsg"))
+        for start in range(0, len(buttons), 25):
+            view = View()
+            for button in buttons[start:start + 25]:
+                view.add_item(button)
+            await interaction.channel.send(
+                f"{player['player_name']}, Buy 1 Get 1 Free: choose a second tech, in a different tray than"
+                f" {first_tray}, costing at most {first_cost}, for free." if start == 0 else "More free techs:",
+                view=view)
 
     @staticmethod
     async def offerSetupTech(game: GamestateHelper, player, interaction: discord.Interaction):
@@ -220,10 +265,11 @@ class ResearchButtons:
         extra = 0
         if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
             extra += player["colony_ships"]
-        money_value = player["money"] // player["trade_value"]
+        trade_value = FactionData.science_trade_value(player)
+        money_value = player["money"] // trade_value
         money_value *= FactionData.of(player).get("money_trade_ratio", 1)
 
-        return player["science"] + money_value + (player["materials"] // player["trade_value"]) + extra
+        return player["science"] + money_value + (player["materials"] // trade_value) + extra
 
     @staticmethod
     async def startResearch(game: GamestateHelper, player, player_helper: PlayerHelper,
@@ -313,15 +359,15 @@ class ResearchButtons:
             await interaction.channel.send(f"{player['player_name']}, select the tech you would like to acquire. "
                                            "The discounted cost is in parentheses. You currently have "
                                            f"{str(player['science'])} science, and can trade materials at a "
-                                           f"{player['trade_value']}:1 ratio or money at "
-                                           f"{player['trade_value']}:{money_ratio} ratio.",
+                                           f"{FactionData.science_trade_value(player)}:1 ratio or money at "
+                                           f"{FactionData.science_trade_value(player)}:{money_ratio} ratio.",
                                            view=view)
         else:
             await interaction.channel.send(f"{player['player_name']}, select the tech you would like to acquire. "
                                            "The discounted cost is in parentheses. "
                                            f"You currently have {str(player['science'])} science,"
                                            " and can trade other resources for science"
-                                           f" at a {str(player['trade_value'])}:1 ratio", view=view)
+                                           f" at a {FactionData.science_trade_value(player)}:1 ratio", view=view)
         if not setup and not view.children and not view2.children:
             await interaction.channel.send("No available technology fits an open Tech Tray and your resources,"
                                            " including trades. Finish the action or restart your turn.")
@@ -365,6 +411,19 @@ class ResearchButtons:
         if buttonID.endswith("_setup") and not is_setup:
             await interaction.followup.send("That pre-game purchase is already finished.", ephemeral=True)
             return False
+        if buttonID.endswith("_free"):
+            offer = player.get("freeTechOffer")
+            if (not offer or tech not in game.gamestate["available_techs"] or tech_type == offer["tray"]
+                    or tech_details["track"] not in ("any", tech_type)
+                    or len(player[f"{tech_type}_tech"]) >= FactionData.tech_track_max(player)
+                    or ResearchButtons.calculate_cost(tech_details, tech_type, player) > offer["max_cost"]):
+                await interaction.followup.send("That free technology is not available.", ephemeral=True)
+                return False
+            player.pop("freeTechOffer")
+            game.update_player(player_helper)
+            await interaction.message.delete()
+            return await ResearchButtons.handle_specific_tech_selection(
+                interaction, game, player, player_helper, tech_details, tech_type, tech, free=True)
         if is_setup:
             if (tech not in game.gamestate["available_techs"] or tech in player_helper.getTechs()
                     or tech_type not in ("any", "military", "grid", "nano")
@@ -422,8 +481,10 @@ class ResearchButtons:
     @staticmethod
     async def payAtRatio(game: GamestateHelper, player, player_helper: PlayerHelper,
                          interaction: discord.Interaction,  buttonID: str):
-        resource_type = buttonID.split("_")[1]
-        trade_value = player["trade_value"]
+        parts = buttonID.split("_")
+        resource_type = parts[1]
+        # the ratio rides in the id (Goblins pay 6 for Science); ids posted before it existed carry none
+        trade_value = int(parts[2]) if len(parts) > 2 else player["trade_value"]
         if trade_value > player[resource_type]:
             await interaction.channel.send(f"{player['player_name']} does not have enough {resource_type} to trade.")
             return
@@ -435,7 +496,8 @@ class ResearchButtons:
     async def gain5resource(game: GamestateHelper, player, player_helper: PlayerHelper,
                             interaction: discord.Interaction, buttonID: str):
         resource_type = buttonID.split("_")[1]
-        msg = player_helper.adjust_resource(resource_type, 5)
+        amount = FactionData.discovery_science(player, 5) if resource_type == "science" else 5
+        msg = player_helper.adjust_resource(resource_type, amount)
         game.update_player(player_helper)
         await interaction.channel.send(msg)
 
@@ -443,7 +505,8 @@ class ResearchButtons:
     async def gain3resource(game: GamestateHelper, player, player_helper: PlayerHelper,
                             interaction: discord.Interaction, buttonID: str):
         resource_type = buttonID.split("_")[1]
-        msg = player_helper.adjust_resource(resource_type, 3)
+        amount = FactionData.discovery_science(player, 3) if resource_type == "science" else 3
+        msg = player_helper.adjust_resource(resource_type, amount)
         game.update_player(player_helper)
         await interaction.channel.send(msg)
         await interaction.message.delete()

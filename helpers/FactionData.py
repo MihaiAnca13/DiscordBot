@@ -66,6 +66,16 @@ def tech_masters_extra(player):
     return of(player).get("tech_masters_extra", TECH_MASTERS_EXTRA)
 
 
+def science_trade_value(player):
+    """Resources paid per Science when trading for it (6 for the Goblins), else the normal trade value."""
+    return of(player).get("science_trade_value", player["trade_value"])
+
+
+def discovery_science(player, amount):
+    """Science from Discovery Tiles and Artifact Keys; the Goblins halve it, rounding up."""
+    return -(-amount // 2) if has(player, "halve_discovery_science") else amount
+
+
 def action_apt(player, action, default=None):
     """The activations this action has, including a paid Midas Touch activation.
 

@@ -362,4 +362,22 @@ def faction_references(community_factions=True):
                          "- Home system The Cattery (#276)."])
     send_community_sheet(message, "hegemony_board.png")
 
+    message = "\n".join(["# Goblin Confederacy",
+                         FactionData.starting_sector_line("gob", sectors),
+                         "- Start with Gauss Shield in the Grid Tech track and Nanorobots in the Nano Tech track.",
+                         "- **Buy 1 Get 1 Free:** When you research, you may select a second tech in a different tray"
+                         " up to the same cost (after discounts) for free.",
+                         "- **Halve Science** (round up) from Discovery Tiles or Artifact Keys.",
+                         "- **Goblin Weapons:** Non-Rift weapons do +1 Damage on a 6 and cost the Goblins 1 Damage"
+                         " on a Blank (a 1).",
+                         "- **Fragile:** Each Damage Dice which hits does +1 Damage vs Goblins.",
+                         "- **Pest:** Goblins may NOT take Minor Alliances (Minor Species).",
+                         "- **Move:** 3 activations. **Science production wheel:** printed on the physical board, not tracked here.",
+                         "- Ships cost 1 less (2/4/7/2); Interceptors and Starbases have 1 less Initiative."
+                         " Research Discounts are 1 less.",
+                         "- Trade 3:1, but 6:1 to Science.",
+                         "- Start with 3 Materials / 2 Science / 3 Money, 3 Colony Ships and four reputation slots.",
+                         "- Home system Maglubiyet (#249)."])
+    send_community_sheet(message, "goblin_board.png")
+
     return references
