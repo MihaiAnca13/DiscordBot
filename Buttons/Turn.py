@@ -531,7 +531,8 @@ class TurnButtons:
                 len(DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed(game, player)) > 0]):
             view.add_item(Button(label="Initiate Diplomatic Relations", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{p1['color']}_startDiplomaticRelations"))
-        if not player_helper.isTraitor() and len(game.gamestate.get("minor_species", [])) > 0:
+        if (not player_helper.isTraitor() and not FactionData.has(p1, "pest")
+                and len(game.gamestate.get("minor_species", [])) > 0):
             view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{p1['color']}_startMinorRelations"))
         AllianceButtons.addAllianceButtons(view, game, player)
@@ -799,7 +800,7 @@ class TurnButtons:
             view.add_item(Button(label="Initiate Diplomatic Relations", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{player['color']}_startDiplomaticRelations"))
         if "minor_species" in game.gamestate:
-            if all([not player_helper.isTraitor(),
+            if all([not player_helper.isTraitor(), not FactionData.has(player, "pest"),
                     len(game.gamestate["minor_species"]) > 0]):
                 view.add_item(Button(label="Minor Species Relations", style=discord.ButtonStyle.green,
                                      custom_id=f"FCID{player['color']}_startMinorRelations"))

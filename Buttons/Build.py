@@ -237,7 +237,12 @@ class BuildButtons:
             ships.clear()  # build limit reached: only the finish button is left
         # same trades the spend step offers: science and money convert to materials
         budget = PlayerHelper.build_budget(player)
+        # a react's non-Starbase unit leaves only the Starbase-only bonus activation (see buildShip)
+        starbase_only = FactionData.starbase_react_bonus(player) and (
+            player.get("reactNeedsStarbase") or any(not unit.endswith("-sb") for unit in queued))
         for counter, ship in enumerate(ships):
+            if starbase_only and ship != "Starbase":
+                continue
             ship_short = game.getShipShortName(ship)
             if ship_short in used or BuildButtons.hiveBlocks(game, player, build_loc, [ship_short],
                                                                            build.replace("none", "").split(";")):

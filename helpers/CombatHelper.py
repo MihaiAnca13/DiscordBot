@@ -835,6 +835,12 @@ class Combat:
             await HiveButtons.offerLocks(game, channel)  # a Queen death prompt follows its destruction message
 
     @staticmethod
+    def fragile_bonus(game: GamestateHelper, shipOwner, roller, damage):
+        """Fragile: each damage die that hits the Goblins does +1 (their own backfire is not a die that hit them)."""
+        return int(shipOwner not in ("ai", roller) and damage > 0
+                   and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "fragile"))
+
+    @staticmethod
     async def offerHitPrompt(game: GamestateHelper, interaction: discord.Interaction, pos: str,
                              colorOrAI: str, hittableShips, dieNum: int, dieDam: int,
                              counter=None, deferEnd: bool = False, reports=None):
@@ -847,9 +853,10 @@ class Combat:
                 await Combat.sendCombatReports(interaction.channel, reports, game)
             damage = int(str(dieDam).rstrip("!"))
             bypass = str(dieDam).endswith("!")
-            applied = {damage if bypass else Carapace.incoming_damage(
+            applied = {(damage if bypass else Carapace.incoming_damage(
                 game, pos, ship.split("-")[0],
-                Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage)
+                Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage))
+                + Combat.fragile_bonus(game, ship.split("-")[0], colorOrAI, damage)
                 for ship in hittableShips}
             if len(applied) == 1:
                 dealt = f"You will deal {applied.pop()} damage."
@@ -3870,10 +3877,7 @@ class Combat:
         ship_class = shipModel.ship_type if shipOwner != "ai" else shipType.replace("adv", "")
         damage_value = int(dieDam) if carapace_bypass else Carapace.incoming_damage(
             game, pos, shipOwner, ship_class, colorOrAI, int(dieDam))
-        # Fragile: each damage die that hits the Goblins does +1 (their own backfire is not a die that hit them)
-        if (shipOwner not in ("ai", colorOrAI) and damage_value > 0
-                and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "fragile")):
-            damage_value += 1
+        damage_value += Combat.fragile_bonus(game, shipOwner, colorOrAI, damage_value)
         with game.batch_save():
             damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
@@ -3882,6 +3886,10 @@ class Combat:
             else:
                 msg = (f"The AI dealt {damage_value} damage to a {Combat.shipLabel(game, shipOwner, shipType)}{suffix}"
                        f" with a die that rolled a {str(dieNum)}. ")
+            if (int(dieNum) == 1 and shipOwner == colorOrAI and shipOwner != "ai"
+                    and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "goblin_weapons")
+                    and "pink" not in shipModel.dice):
+                msg += "Goblin Weapons: the Blank damages the Goblins. "
             if shipModel.hull >= damage:
                 msg += f"The damaged ship has {shipModel.hull - damage + 1}/{shipModel.hull + 1} hp left. "
             oldLength = len(Combat.findPlayersInTile(game, pos))

@@ -1,10 +1,14 @@
 """Goblin Confederacy: Goblin Weapons, Fragile, Pest, Halve Science, 6:1 science trade, Buy 1 Get 1 Free."""
+import pytest
+
 from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
+from Buttons.DiscoveryTile import DiscoveryTileButtons
 from Buttons.Research import ResearchButtons
+from Buttons.Turn import TurnButtons
 from helpers import FactionData
 from helpers.CombatHelper import Combat
 from helpers.PlayerHelper import PlayerHelper
-from tests.fakes import FakeInteraction, buttons, player_stats
+from tests.fakes import POS, FakeInteraction, buttons, player_stats
 
 
 def _combat(make_game, ships, attacker, defender, blue="gob"):
@@ -104,3 +108,53 @@ def test_buy_one_get_one_free_offers_one_cheaper_tech_in_another_tray(make_game,
     assert player["grid_tech"] == ["fus"] and player["science"] == 3  # free
     run(ResearchButtons.getTech(game, player, PlayerHelper("1", player), inter, "getTech_plc_military_free"))
     assert player["military_tech"] == []  # the offer is used up
+
+
+def test_the_free_tech_offer_skips_techs_the_goblins_own(make_game, run):
+    game = make_game({"players": {"1": player_stats("gob", science=10, grid_tech=["fus"])},
+                      "available_techs": ["plc", "fus", "orb"]})
+    player = game.gamestate["players"]["1"]
+    inter = FakeInteraction()
+    run(ResearchButtons.offerFreeSecondTech(game, player, inter, "nano", 7))
+    assert set(buttons(inter.channel)) == {"FCIDblue_getTech_plc_military_free", "FCIDblue_deleteMsg"}
+
+
+def test_the_free_tech_is_named_in_its_message(make_game, run):
+    game = make_game({"players": {"1": player_stats("gob")}, "available_techs": ["plc"]})
+    player = game.gamestate["players"]["1"]
+    player["freeTechOffer"] = {"tray": "nano", "max_cost": 7}
+    inter = FakeInteraction()
+    run(ResearchButtons.getTech(game, player, PlayerHelper("1", player), inter, "getTech_plc_military_free"))
+    assert "Buy 1 Get 1 Free" in inter.channel.sent[0][0]
+
+
+def test_the_hit_prompt_shows_fragile_damage_against_goblins(make_game, run):
+    game = _combat(make_game, ["blue-cru", "blue-int", "red-cru"], "red", "blue")
+    inter = FakeInteraction()
+    run(Combat.offerHitPrompt(game, inter, POS, "red", ["blue-cru", "blue-int"], 5, 1))
+    assert "You will deal 2 damage." in inter.channel.sent[0][0]
+
+
+def test_a_goblin_blank_message_names_goblin_weapons(make_game, no_random, run, quiet_combat):
+    game = _combat(make_game, ["blue-cru", "red-cru"], "blue", "red")
+    inter = FakeInteraction()
+    run(Combat.assignHitTo(game, f"assignHitTo_{POS}_blue_blue-cru_1_1", inter, False))
+    assert any("Goblin Weapons" in content for content, _ in inter.channel.sent)
+
+
+@pytest.mark.parametrize("faction, shown", [("gob", False), ("eri", True)])
+def test_the_goblins_get_no_minor_species_button(start_game, faction, shown):
+    game, _channel = start_game(factions=[faction, "hyd"])
+    game.gamestate["minor_species"] = ["Cruiser Discount"]
+    view = TurnButtons.getStartTurnButtons(game, game.get_player(1), "red")
+    assert ("FCIDblue_startMinorRelations" in [item.custom_id for item in view.children]) == shown
+
+
+@pytest.mark.parametrize("faction, gained", [("gob", 3), ("hyd", 5)])
+def test_a_science_discovery_tile_is_halved_for_the_goblins(make_game, run, faction, gained):
+    game = make_game({"players": {"1": player_stats(faction, science=0)}, "player_count": 1,
+                      "board": {POS: {"sector": 101, "disctile": 1, "owner": 0, "player_ships": []}}})
+    player = game.gamestate["players"]["1"]
+    run(DiscoveryTileButtons.usedDiscForAbility(game, PlayerHelper("1", player), FakeInteraction(),
+                                                f"usedDiscForAbility_sci_{POS}", player))
+    assert player["science"] == gained

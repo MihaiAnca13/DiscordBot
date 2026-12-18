@@ -232,3 +232,33 @@ def test_the_bonus_starbase_build_may_go_in_another_sector(start_game, press):
     assert "cannot build any more" in cruiser.message.edited["content"]
     starbase = press(channel, 1, "FCIDblue_buildShip_none_0_301_Starbase")
     assert "Total cost so far" in starbase.message.edited["content"]
+
+
+def test_a_react_build_menu_offers_only_a_starbase_after_another_unit(start_game, press):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.get_player(1).update(passed=True, materials=20)
+    game.update()
+    first = press(channel, 1, "FCIDblue_buildShip_none_0_201_Interceptor")
+    labels = [child.label for child in first.message.edited["view"].children]
+    assert any(label.startswith("Starbase") for label in labels)
+    assert not any(label.startswith(("Interceptor", "Cruiser", "Dreadnought")) for label in labels)
+
+
+def test_the_bonus_starbase_move_names_mobile_monasteries(monastery, press):
+    game, channel = monastery
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startMove_2_sb")
+    press(channel, 1, "FCIDblue_moveFrom_201_2_sb")
+    press(channel, 1, "FCIDblue_moveThisShip_201_starbase_2_sb")
+    press(channel, 1, "FCIDblue_moveTo_201_starbase_301_2_q0_sb")
+    assert any("Mobile Monasteries bonus" in content for content, _ in channel.sent)
+
+
+def test_the_missile_summary_is_posted_before_the_fates_prompt(make_game, no_random, quiet_combat, run):
+    game = fates_game(make_game, no_random, [2])
+    game.gamestate["players"]["1"]["interceptor_parts"] = ["anm", "hul"]
+    inter = FakeInteraction()
+    run(Combat.rollDice(game, f"rollDice_{POS}_blue_103_deleteMsg", inter))
+    assert pending_fates(game)
+    assert "rolled the following missiles" in inter.channel.sent[0][0]

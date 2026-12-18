@@ -53,6 +53,8 @@ class ResearchButtons:
         image = DrawHelper.show_tech_ref_image(tech_details["name"], tech_details['track'])
         pricing = (f" Tech Masters: {cost - surcharge} base + {surcharge} extra = {cost} science."
                    if surcharge else "")
+        if isinstance(free, str):  # a named free tech (Buy 1 Get 1 Free)
+            pricing = f" {free}: no science paid."
         await interaction.channel.send(f"{player['player_name']} acquired the tech {tech_details['name']}.{pricing}",
                                        file=image)
         player_helper.specifyDetailsOfAction(f"Researched {tech_details['name']}.")
@@ -165,9 +167,10 @@ class ResearchButtons:
         styles = {"military": discord.ButtonStyle.red, "grid": discord.ButtonStyle.green,
                   "nano": discord.ButtonStyle.blurple}
         buttons = []
+        owned = player["military_tech"] + player["grid_tech"] + player["nano_tech"]
         for tech in game.gamestate["available_techs"]:
             details = tech_data.get(tech)
-            if not details:
+            if not details or tech in owned:
                 continue
             trays = ("military", "grid", "nano") if details["track"] == "any" else (details["track"],)
             for tray in trays:
@@ -476,7 +479,7 @@ class ResearchButtons:
             game.update_player(player_helper)
             await interaction.message.delete()
             return await ResearchButtons.handle_specific_tech_selection(
-                interaction, game, player, player_helper, tech_details, tech_type, tech, free=True)
+                interaction, game, player, player_helper, tech_details, tech_type, tech, free="Buy 1 Get 1 Free")
         if is_setup:
             if (tech not in game.gamestate["available_techs"] or tech in player_helper.getTechs()
                     or tech_type not in ("any", "military", "grid", "nano")

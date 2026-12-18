@@ -535,6 +535,8 @@ class MoveButtons:
         what = (f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
                 if moveCount == 0 and FactionData.has(player, "symbiotes")
                 else f"Moved a {Hive.ship_label(player, shipType)}")
+        if moveCount == 2 and shipType == "starbase" and FactionData.starbase_react_bonus(player):
+            what += " (Mobile Monasteries bonus)"
         await interaction.channel.send(f"{player['player_name']} {what} from "
                                        f"{game.get_tile_label(originT)} to {game.get_tile_label(destination)}.",
                                        file=await asyncio.to_thread(drawing.board_tile_image_file, destination))

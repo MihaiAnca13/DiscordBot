@@ -1476,6 +1476,12 @@ class DrawHelper:
                 # the Queen is not a Starbase: wipe the cost circle and the word STARBASE, the class art says Queen
                 ship_blueprint = ship_blueprint.copy()
                 ship_blueprint.paste((0, 0, 0, 0), (0, 0, 172, 38))
+            if ship == "sb" and player.get("base_starbase_range"):
+                # a printed Move (Mobile Monasteries): swap the template's crossed-out drive icon for the Cruiser's
+                ship_blueprint = ship_blueprint.copy()
+                drive_box = (112, 40, 190, 76)
+                ship_blueprint.paste(self.use_image(ship_blueprint_path.replace("starbase", "cruiser")).crop(drive_box),
+                                     drive_box[:2])
             context.paste(ship_blueprint, (2250 + 550 * slot+mod, 70))
             counter = slot
             shipMod = PlayerShip(player, shipFullName)
