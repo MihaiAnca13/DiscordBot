@@ -45,9 +45,11 @@ class PlayerHelper:
     def has_reputation_slot_for_relation(player):
         """A relation takes the first free ambassador slot, or replaces the lowest reputation tile."""
         for index, tile in enumerate(player["reputation_track"]):
+            if PlayerHelper.is_reputation_only_slot(player, index):
+                continue
             if isinstance(tile, str) and tile in ("amb", "mixed"):
                 return True
-            if isinstance(tile, int) and not PlayerHelper.is_reputation_only_slot(player, index):
+            if isinstance(tile, int):
                 return True
         return False
 

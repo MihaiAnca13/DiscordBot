@@ -80,6 +80,10 @@ class TurnButtons:
     async def endTurn(player, game: GamestateHelper, interaction: discord.Interaction):
         if await HiveButtons.blockPendingLocks(game, interaction, player):
             return
+        if player.get("researchOwed", 0) > 0:
+            await interaction.channel.send(f"{player['player_name']}, pay the remaining {player['researchOwed']}"
+                                           " Science for this research before ending the turn.")
+            return
         if player["color"] not in game.gamestate.get("activePlayerColor", []):
             try:
                 await interaction.message.delete()
@@ -152,6 +156,10 @@ class TurnButtons:
     async def passForRound(player, game: GamestateHelper, interaction: discord.Interaction,
                            player_helper: PlayerHelper):
         if await HiveButtons.blockPendingLocks(game, interaction, player):
+            return
+        if player.get("researchOwed", 0) > 0:
+            await interaction.channel.send(f"{player['player_name']}, pay the remaining {player['researchOwed']}"
+                                           " Science for this research before passing.")
             return
         from helpers.CombatHelper import Combat
         player_helper.stats["allianceLeaveClosed"] = True
@@ -564,12 +572,21 @@ class TurnButtons:
     async def magColShipForSpentResource(game: GamestateHelper, interaction: discord.Interaction,
                                          player, buttonID, player_helper: PlayerHelper):
         resource = buttonID.split("_")[1]
+        if resource == "science" and "researchOwed" in player:
+            if int(player["researchOwed"]) <= 0:
+                await interaction.followup.send("That research cost is already fully paid.", ephemeral=True)
+                return
         if player["colony_ships"] < 1:
             await interaction.followup.send("You do not have enough color ships for this.")
             return
         ships = player_helper.adjust_colony_ships(1)
         message = (f"{player['player_name']} exhausted 1 colony ship to get and then immediately spend 1 {resource}. "
                    f"They have {ships} colony ship{'s' if ships == 1 else ''} left.")
+        if resource == "science" and "researchOwed" in player:
+            owed = int(player["researchOwed"]) - 1
+            player_helper.stats["researchOwed"] = owed
+            message += (" Research cost paid in full." if owed == 0
+                        else f" {owed} Science still owed for this research.")
         await interaction.channel.send(message)
         game.update_player(player_helper)
 
@@ -754,6 +771,10 @@ class TurnButtons:
                            player_helper: PlayerHelper):
         if await HiveButtons.blockPendingLocks(game, interaction, player):
             return
+        if player.get("researchOwed", 0) > 0:
+            await interaction.channel.send(f"{player['player_name']}, pay the remaining {player['researchOwed']}"
+                                           " Science for this research before finishing the action.")
+            return
         player_helper.stats.pop("pulsarBuild", None)
         if interaction.message is not None:
             try:
@@ -765,6 +786,8 @@ class TurnButtons:
                                             ephemeral=True)
             return
         player_helper.stats["actionFinished"] = True
+        player_helper.stats["upgradeActionActive"] = False
+        player_helper.stats["moveActionActive"] = False
         player_helper.stats["allianceLeaveClosed"] = True
         player_helper.stats.pop("influenceActionActive", None)
         player_helper.stats.pop("influenceActionUsed", None)
@@ -775,7 +798,7 @@ class TurnButtons:
             player_helper.stats.pop("phaseSwappedThisAction", None)
         for key in ("midasBoost", "gnatsBuild", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "armadaBuiltClasses", "armadaMoves", "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
-                    "researchUpgrade", "freeTechOffer", "exploreFinishMessage"):
+                    "researchUpgrade", "researchOwed", "freeTechOffer", "exploreFinishMessage"):
             player_helper.stats.pop(key, None)
         game.update_player(player_helper)
         await TurnButtons.checkTraitor(game, player, interaction, player_helper)

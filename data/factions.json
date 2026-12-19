@@ -5146,6 +5146,9 @@
                         "fragile",
                         "pest"
                 ],
+                "reputation_only_slots": [
+                        3
+                ],
                 "materials": 3,
                 "science": 2,
                 "money": 3,
@@ -5237,7 +5240,7 @@
                         "mixed",
                         "mixed",
                         "mixed",
-                        "mixed"
+                        "rep"
                 ],
                 "cost_orbital": 4,
                 "cost_monolith": 10,

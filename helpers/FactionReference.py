@@ -462,7 +462,8 @@ def faction_references(community_factions=True):
                          "- Ships cost 1 less (2/4/7/2); Interceptors and Starbases have 1 less Initiative."
                          " Research Discounts are 1 less.",
                          "- Trade 3:1, but 6:1 to Science.",
-                         "- Start with 3 Materials / 2 Science / 3 Money, 3 Colony Ships and four reputation slots.",
+                         "- Start with 3 Materials / 2 Science / 3 Money, 3 Colony Ships and four reputation"
+                         " slots (the last is reputation-only).",
                          "- Home system Maglubiyet (#249)."])
     send_community_sheet(message, "goblin_board.png")
     message = "\n".join(["# The Sentinels",

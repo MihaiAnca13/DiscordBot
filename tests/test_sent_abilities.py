@@ -1,6 +1,8 @@
 """The Sentinels: Mobile Monasteries and Favour of the Fates."""
 import pytest
 
+from Buttons.Build import BuildButtons
+from Buttons.Move import MoveButtons
 from Buttons.Upgrade import UpgradeButtons
 from commands.player_commands import PlayerCommands
 from helpers.CombatHelper import Combat
@@ -320,3 +322,116 @@ def test_a_starbase_first_react_upgrade_leaves_the_normal_upgrade_available(star
     state = reload(game)
     assert state.get_player(1)["interceptor_parts"][3] == "hul"
     assert state.get_player(1)["upgrade_action_counters"] == 1
+
+
+def test_a_forged_starbase_move_cannot_enter_an_uncontrolled_sector(monastery, run):
+    game, channel = monastery
+    player = game.get_player(1)
+    inter = FakeInteraction(channel)
+    run(MoveButtons.moveTo(game, player, inter, "moveTo_201_starbase_302_1_q0_all",
+                           player_helper(game, "blue")))
+    assert "cannot move" in inter.followup.sent[-1][0]
+    assert "blue-sb" in reload(game).gamestate["board"]["201"]["player_ships"]
+    assert "blue-sb" not in reload(game).gamestate["board"]["302"]["player_ships"]
+
+
+def test_a_stale_move_to_after_finish_cannot_duplicate_a_starbase(monastery, press, run):
+    game, channel = monastery
+    press(channel, 1, "FCIDblue_startMove")
+    press(channel, 1, "FCIDblue_moveFrom_201_1")
+    press(channel, 1, "FCIDblue_moveThisShip_201_starbase_1_all")
+    press(channel, 1, "FCIDblue_moveTo_201_starbase_301_1_q0_all")
+    stock = reload(game).get_player(1)["ship_stock"][3]
+    press(channel, 1, "FCIDblue_finishAction")
+    state = reload(game)
+    inter = FakeInteraction(channel)
+    run(MoveButtons.moveTo(state, state.get_player(1), inter,
+                           "moveTo_201_starbase_301_2_q0_all", player_helper(state, "blue")))
+    after = reload(game)
+    assert after.gamestate["board"]["301"]["player_ships"].count("blue-sb") == 1
+    assert after.get_player(1)["ship_stock"][3] == stock
+    assert "already finished" in inter.followup.sent[-1][0]
+
+
+def test_the_react_bonus_move_is_starbase_only_even_through_a_stale_id(monastery, press, run):
+    game, channel = monastery
+    game.gamestate["board"]["201"]["player_ships"].append("blue-cru")
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startMove")
+    press(channel, 1, "FCIDblue_moveFrom_201_1")
+    press(channel, 1, "FCIDblue_moveThisShip_201_cruiser_1_all")
+    press(channel, 1, "FCIDblue_moveTo_201_cruiser_302_1_q0_all")
+    assert "FCIDblue_startMove_2_sb" in buttons(channel)
+    state = reload(game)
+    inter = FakeInteraction(channel)
+    run(MoveButtons.moveTo(state, state.get_player(1), inter,
+                           "moveTo_302_cruiser_201_2_q0_all", player_helper(state, "blue")))
+    after = reload(game)
+    assert "Starbases only" in inter.followup.sent[-1][0]
+    assert "blue-cru" in after.gamestate["board"]["302"]["player_ships"]
+    assert "blue-cru" not in after.gamestate["board"]["201"]["player_ships"]
+
+
+def test_a_stale_upgrade_id_cannot_bypass_the_react_cap_or_starbase_bonus(start_game, press, run):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startUpgrade")
+    press(channel, 1, "FCIDblue_upgradeShip_2_interceptor_dummy")
+    press(channel, 1, "FCIDblue_selectOldPart_2_interceptor_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_2_interceptor_empty_hul_3_dummy")
+    state = reload(game)
+    inter = FakeInteraction(channel)
+    run(UpgradeButtons.upgradeShip(state, state.get_player(1), inter,
+                                   "upgradeShip_2_cruiser_dummy", player_helper(state, "blue")))
+    assert "Starbases only" in inter.followup.sent[-1][0]
+    state = reload(game)
+    run(UpgradeButtons.chooseUpgrade(state, state.get_player(1), FakeInteraction(channel),
+                                     "chooseUpgrade_1_starbase_empty_hul_3_dummy",
+                                     player_helper(state, "blue")))
+    assert reload(game).get_player(1)["upgrade_action_counters"] == 1
+    state = reload(game)
+    inter = FakeInteraction(channel)
+    run(UpgradeButtons.upgradeShip(state, state.get_player(1), inter,
+                                   "upgradeShip_2_starbase_dummy", player_helper(state, "blue")))
+    assert "No Upgrade activations remain" in inter.followup.sent[-1][0]
+
+
+def test_a_stale_build_spend_cannot_build_free_duplicates(start_game, run):
+    game, channel = start_game(factions=["sent", "eri"])
+    player = game.get_player(1)
+    player.update(passed=True, materials=24, science=10, money=10)
+    game.update()
+    run(BuildButtons.finishBuild(game, player, FakeInteraction(channel),
+                                 "finishBuild_blue-sb;blue-int_6_201"))
+    state = reload(game)
+    p = state.get_player(1)
+    first = FakeInteraction(channel)
+    run(BuildButtons.finishSpendForBuild(
+        state, p, first, "finishSpendForBuild_blue-sb;blue-int_201_24_10_10", player_helper(state, "blue")))
+    after_first = reload(game)
+    ships = list(after_first.gamestate["board"]["201"]["player_ships"])
+    assert ships.count("blue-sb") == 2 and ships.count("blue-int") == 1
+    state = reload(game)
+    p = state.get_player(1)
+    second = FakeInteraction(channel)
+    run(BuildButtons.finishSpendForBuild(
+        state, p, second, "finishSpendForBuild_blue-sb;blue-int_201_24_10_10", player_helper(state, "blue")))
+    after_second = reload(game)
+    assert list(after_second.gamestate["board"]["201"]["player_ships"]) == ships
+    assert after_second.get_player(1)["materials"] == 24
+    assert "already finished" in second.channel.sent[-1][0]
+
+
+def test_spent_favour_reroll_voids_the_sibling_prompt(make_game, no_random, quiet_combat, run):
+    game = fates_game(make_game, no_random, [6, 6, 2], ships=("blue-int", "blue-int"))
+    inter = roll(game, run)
+    first, second = pending_fates(game)
+    second_message_id = second["message_id"]
+    click(game, run, first, "reroll", inter)
+    assert pending_fates(game) == []
+    second_message = next(m for m in inter.channel.messages if m.id == second_message_id)
+    assert second_message.edited.get("view") is None
+    assert "already used" in second_message.edited.get("content", "")
+    assert game.gamestate["board"][POS]["damage_tracker"]["red-int"] == 1

@@ -296,6 +296,8 @@ class BuildButtons:
         view = BuildButtons.buildBuildSpendButtonsView(game, interaction, player, ";".join(build),
                                                        cost, loc, view, str(player['materials']),
                                                        str(player['science']), str(player['money']), "0", suffix)
+        player["buildSpendOpen"] = True
+        game.update()
         await interaction.message.delete()
         await interaction.channel.send(f"Total cost: {cost}\n"
                                        f"Available resources: Materials-{player['materials']}"
@@ -357,7 +359,7 @@ class BuildButtons:
     def buildBuildSpendButtonsView(game: GamestateHelper, interaction: discord.Interaction, player,
                                    build: str, cost: str, build_loc: str, view: View,
                                    material: str, science: str, money: str, spent: str, suffix: str = ""):
-        num = min(int(cost), int(material))
+        num = min(max(0, int(cost) - int(spent)), int(material))
         buttonElements = [f"FCID{player['color']}", "spendMaterial", build, str(cost),
                           build_loc, material, science, money, spent, str(num)]
         if num > 0 and int(spent) < int(cost):
@@ -400,6 +402,15 @@ class BuildButtons:
         money = int(buttonID.split("_")[5])
         suffix = BuildButtons.raidSuffix(buttonID)
         moveCount = int(suffix.rsplit("_", 1)[1]) if suffix else 0
+        if player.get("actionFinished"):
+            await interaction.channel.send("That action has already finished. Nothing was built.")
+            return
+        if player.get("buildSpendOpen") is False:
+            await interaction.channel.send("That build spend was already finished. Nothing was built.")
+            return
+        if BuildButtons.buildLimit(player_helper.stats, suffix) < len(build):
+            await interaction.channel.send("You cannot build any more units. Nothing was built.")
+            return
         if BuildButtons.hiveBlocks(game, player, loc, build, build):
             await interaction.channel.send("Larval Hive: ships can only be built in a sector with an Orbital"
                                            " (the extra Gnats build is an Interceptor). Nothing was built.")
@@ -440,6 +451,8 @@ class BuildButtons:
         player_helper.stats["science"] = science
         player_helper.stats["materials"] = material
         player_helper.stats["money"] = money
+        if player.get("buildSpendOpen") is True:
+            player_helper.stats["buildSpendOpen"] = False
         if suffix:
             player_helper.stats["herCrossUsed"] = True
         player_helper.stats["buildsThisAction"] = player_helper.stats.get("buildsThisAction", 0) + len(build)

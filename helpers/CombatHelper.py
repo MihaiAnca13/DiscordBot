@@ -879,12 +879,21 @@ class Combat:
                 await Combat.sendCombatReports(interaction.channel, reports, game)
             damage = int(str(dieDam).rstrip("!"))
             bypass = str(dieDam).endswith("!")
+            base = {(damage if bypass else Carapace.incoming_damage(
+                game, pos, ship.split("-")[0],
+                Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage))
+                for ship in hittableShips}
             applied = {(damage if bypass else Carapace.incoming_damage(
                 game, pos, ship.split("-")[0],
                 Combat.translateShipAbrToName(ship.split("-")[1]), colorOrAI, damage))
                 + Combat.fragile_bonus(game, pos, ship.split("-")[0], colorOrAI, damage, die_id)
                 for ship in hittableShips}
-            if len(applied) == 1:
+            if die_id is not None and applied != base:
+                dealt = (f"You will deal {min(base)} damage; Fragile adds +1 once to this die."
+                         if min(base) == max(base) else
+                         f"You will deal {min(base)} to {max(base)} damage;"
+                         " Fragile adds +1 once to this die.")
+            elif len(applied) == 1:
                 dealt = f"You will deal {applied.pop()} damage."
             else:
                 dealt = (f"You will deal {min(applied)} to {max(applied)} damage;"
@@ -2480,7 +2489,8 @@ class Combat:
         tile = game.gamestate["board"][pos]
         token = tile.get("nineLivesToken", 0) + 1
         tile["nineLivesToken"] = token
-        tile.setdefault("nineLivesPending", []).append({**entry, "token": token})
+        pending_entry = {**entry, "token": token}
+        tile.setdefault("nineLivesPending", []).append(pending_entry)
         tile.setdefault("nineLivesOldLength", len(Combat.findPlayersInTile(game, pos)))
         game.update()
         fates = entry.get("fates")
@@ -2494,15 +2504,17 @@ class Combat:
         view.add_item(Button(label="Keep it" if fates else "Let it hit", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{defender}_nineLives_{pos}_pass_{token}"))
         if fates:
-            await interaction.channel.send(
+            message = await interaction.channel.send(
                 f"{player['player_name']}, Favour of the Fates: reroll this {entry['dieColor']} die that rolled a"
                 f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])} (once this round)?", view=view)
-            return
-        await interaction.channel.send(
-            f"{player['player_name']}, Nine Lives: flip a Colony Ship to make the attacker reroll the"
-            f" {entry['dieColor']} die that rolled a"
-            f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])}?"
-            f" Colony Ships available: {player['colony_ships']}.", view=view)
+        else:
+            message = await interaction.channel.send(
+                f"{player['player_name']}, Nine Lives: flip a Colony Ship to make the attacker reroll the"
+                f" {entry['dieColor']} die that rolled a"
+                f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])}?"
+                f" Colony Ships available: {player['colony_ships']}.", view=view)
+        pending_entry["message_id"] = message.id
+        game.update()
 
     @staticmethod
     async def resolveNineLives(game: GamestateHelper, player_helper: PlayerHelper,
@@ -2519,8 +2531,9 @@ class Combat:
         pending.remove(entry)
         dieNum, hits = entry["dieNum"], list(entry["hits"])
         fates = entry.get("fates")
+        fates_key = Combat.fatesRound(tile, entry["speed"]) if fates else None
+        siblings = []
         if mode == "reroll":
-            fates_key = Combat.fatesRound(tile, entry["speed"])
             if fates and tile.get("fatesUsed", {}).get(entry["roller"]) == fates_key:
                 await interaction.channel.send(
                     f"{interaction.user.mention}, Favour of the Fates was already used this round;"
@@ -2533,6 +2546,11 @@ class Combat:
             else:
                 if fates:
                     tile.setdefault("fatesUsed", {})[entry["roller"]] = fates_key
+                    siblings = [item for item in list(pending)
+                                if item.get("fates") and item.get("roller") == entry["roller"]
+                                and Combat.fatesRound(tile, item["speed"]) == fates_key]
+                    for item in siblings:
+                        pending.remove(item)
                 else:
                     game.update_player(player_helper)
                 dieNum = random.randint(1, 6)
@@ -2543,46 +2561,59 @@ class Combat:
                     f"{interaction.user.mention} {ability}: the die that rolled"
                     f" {Combat.die_face(interaction, entry['dieColor'], entry['dieNum'])} is rerolled into a"
                     f" {Combat.die_face(interaction, entry['dieColor'], dieNum)}.")
-        rift = entry["dieColor"] == "pink"
-        die_id = (entry.get("dieId") or f"nineLives-{token}") if len(hits) > 1 else None
-        hit_face = (6 if dieNum > 3 else 1) if rift else dieNum
-        hittable = Combat.getOpponentUnitsThatCanBeHit(
-            game, entry["roller"], tile["player_ships"][:], hit_face, entry["computer"],
-            pos, entry["speed"], entry["ignore"])
+
+        async def apply_entry(target, face, hit_values, current_mode, fates_entry):
+            rift = target["dieColor"] == "pink"
+            die_id = (target.get("dieId") or f"nineLives-{target['token']}") if len(hit_values) > 1 else None
+            hit_face = (6 if face > 3 else 1) if rift else face
+            hittable = Combat.getOpponentUnitsThatCanBeHit(
+                game, target["roller"], tile["player_ships"][:], hit_face, target["computer"],
+                pos, target["speed"], target["ignore"])
+            defender = (Combat.nine_lives_target(game, pos, target["roller"], hittable)
+                        if current_mode == "reroll" or fates_entry else None)
+            if defender:
+                await Combat.offerNineLives(game, interaction, pos, defender,
+                                            {**target, "fates": False, "dieNum": face, "hits": hit_values})
+            elif hittable:
+                if target["roller"] == "ai":
+                    ship = hittable[0] if len(hittable) == 1 else Combat.ai_target(game, pos, hittable, hit_values[0])
+                    await Combat.assignHitTo(game, f"assignHitTo_{pos}_ai_{ship}_{face}_{hit_values[0]}",
+                                             interaction, False, deferEnd=True)
+                else:
+                    for index, damage in enumerate(hit_values):
+                        ships = game.gamestate["board"][pos]["player_ships"][:]
+                        targets = Combat.getOpponentUnitsThatCanBeHit(
+                            game, target["roller"], ships, hit_face, target["computer"],
+                            pos, target["speed"], target["ignore"])
+                        if not targets:
+                            break
+                        await Combat.offerHitPrompt(game, interaction, pos, target["roller"], targets,
+                                                    face, damage, target["counter"] + index,
+                                                    deferEnd=True, die_id=die_id)
+            elif current_mode == "reroll":
+                roller = game.getPlayerObjectFromColor(target["roller"])
+                if (target["dieColor"] != "pink"
+                        and FactionData.has(roller, "reroll_dice_with_colony_ships")
+                        and roller["colony_ships"] > 0):
+                    await Combat.offerLyraReroll(game, interaction, pos, target)
+                else:
+                    await interaction.channel.send("The rerolled die misses.")
+            if rift and not defender and face in (1, 6):
+                backfire = tile.setdefault("nineLivesRiftBackfire", {})
+                backfire[target["roller"]] = backfire.get(target["roller"], 0) + 1
+
         game.update()
-        defender = (Combat.nine_lives_target(game, pos, entry["roller"], hittable)
-                    if mode == "reroll" or fates else None)
-        if defender:
-            await Combat.offerNineLives(game, interaction, pos, defender,
-                                        {**entry, "fates": False, "dieNum": dieNum, "hits": hits})
-        elif hittable:
-            if entry["roller"] == "ai":
-                ship = hittable[0] if len(hittable) == 1 else Combat.ai_target(game, pos, hittable, hits[0])
-                await Combat.assignHitTo(game, f"assignHitTo_{pos}_ai_{ship}_{dieNum}_{hits[0]}",
-                                         interaction, False, deferEnd=True)
-            else:
-                for index, damage in enumerate(hits):
-                    ships = game.gamestate["board"][pos]["player_ships"][:]
-                    targets = Combat.getOpponentUnitsThatCanBeHit(
-                        game, entry["roller"], ships, hit_face, entry["computer"],
-                        pos, entry["speed"], entry["ignore"])
-                    if not targets:
-                        break
-                    await Combat.offerHitPrompt(game, interaction, pos, entry["roller"], targets,
-                                                dieNum, damage, entry["counter"] + index,
-                                                deferEnd=True, die_id=die_id)
-        elif mode == "reroll":
-            roller = game.getPlayerObjectFromColor(entry["roller"])
-            if (entry["dieColor"] != "pink"
-                    and FactionData.has(roller, "reroll_dice_with_colony_ships")
-                    and roller["colony_ships"] > 0):
-                await Combat.offerLyraReroll(game, interaction, pos, entry)
-            else:
-                await interaction.channel.send("The rerolled die misses.")
-        if rift and not defender and dieNum in (1, 6):
-            backfire = tile.setdefault("nineLivesRiftBackfire", {})
-            roller = entry["roller"]
-            backfire[roller] = backfire.get(roller, 0) + 1
+        await apply_entry(entry, dieNum, hits, mode, fates)
+        for sibling in siblings:
+            await apply_entry(sibling, sibling["dieNum"], list(sibling["hits"]), "pass", bool(sibling.get("fates")))
+            message_id = sibling.get("message_id")
+            if message_id:
+                try:
+                    message = await interaction.channel.fetch_message(message_id)
+                    await message.edit(content="Favour of the Fates was already used this round;"
+                                               " this die keeps its original result.", view=None)
+                except (discord.NotFound, discord.HTTPException):
+                    pass
         game.update()
         if not pending:
             for roller, damage in tile.pop("nineLivesRiftBackfire", {}).items():

@@ -5,12 +5,14 @@ import pytest
 
 from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
 from Buttons.DiscoveryTile import DiscoveryTileButtons
+from Buttons.Move import MoveButtons
 from Buttons.Research import ResearchButtons
 from Buttons.Turn import TurnButtons
+from Buttons.Upgrade import UpgradeButtons
 from helpers import FactionData
 from helpers.CombatHelper import Combat
 from helpers.PlayerHelper import PlayerHelper
-from tests.fakes import POS, FakeInteraction, buttons, player_stats, reload
+from tests.fakes import POS, FakeInteraction, buttons, player_helper, player_stats, reload
 
 
 def _combat(make_game, ships, attacker, defender, blue="gob", red="eri"):
@@ -60,7 +62,7 @@ def test_pest_refuses_minor_alliances(make_game, run):
     assert "Pest" in inter.channel.sent[-1][0] and not buttons(inter.channel)
     run(DiplomaticRelationsButtons.formMinorRelations(game, player, inter, "formMinorRelations_Cruiser Discount",
                                                       PlayerHelper("1", player)))
-    assert player["reputation_track"] == ["mixed"] * 4
+    assert player["reputation_track"] == ["mixed", "mixed", "mixed", "rep"]
 
 
 def test_discovery_science_is_halved_rounding_up():
@@ -251,3 +253,87 @@ def test_ai_allocation_accounts_for_fragile(make_game, monkeypatch):
         ship_type="cruiser" if ship_type == "cru" else "interceptor",
         hull=1 if ship_type == "cru" else 0, cost=4 if ship_type == "cru" else 2, dice=[]))
     assert Combat.getAIHitAllocation(game, "ai", "101", 2, [[5, 1, "yellow"]], 0) == ["blue-cru"]
+
+
+def test_goblin_research_payment_tracks_and_requires_the_full_cost(start_game, press):
+    game, channel = start_game(factions=["gob", "eri"])
+    game.gamestate["available_techs"] = ["fud"]
+    player = game.get_player(1)
+    player.update(science=0, materials=24, money=0)
+    game.update()
+    press(channel, 1, "FCIDblue_startResearch")
+    press(channel, 1, "FCIDblue_getTech_fud_nano")
+    assert reload(game).get_player(1)["researchOwed"] == 4
+    assert any("4 Science still owed" in (content or "") for content, _ in channel.sent)
+
+    press(channel, 1, "FCIDblue_finishAction")
+    assert "actionFinished" not in reload(game).get_player(1)
+    assert any("pay the remaining 4 Science" in (content or "") for content, _ in channel.sent)
+
+    for _ in range(4):
+        press(channel, 1, "FCIDblue_payAtRatio_materials_6_research")
+    player = reload(game).get_player(1)
+    assert player["materials"] == 0 and player["researchOwed"] == 0
+    assert any("paid in full" in (content or "") for content, _ in channel.sent)
+
+    press(channel, 1, "FCIDblue_payAtRatio_materials_6_research")
+    assert reload(game).get_player(1)["materials"] == 0
+    game = reload(game)
+    game.gamestate["lastButton"] = ""
+    game.update()
+    press(channel, 1, "FCIDblue_finishAction")
+    player = reload(game).get_player(1)
+    assert player.get("actionFinished") is True and "researchOwed" not in player
+
+
+def test_a_passed_goblin_cannot_take_a_second_react_move(start_game, run):
+    game, channel = start_game(factions=["gob", "eri"])
+    game.add_tile("301", 0, "202")
+    player = game.get_player(1)
+    player["passed"] = True
+    game.update()
+    inter = FakeInteraction()
+    run(MoveButtons.startMove(game, player, inter, "startMove_2", False))
+    assert "No move activations remain" in inter.followup.sent[-1][0]
+    assert not any("moveFrom" in cid for cid in buttons(inter.channel))
+
+
+def test_a_forged_fourth_goblin_move_does_not_move_a_ship(start_game, run):
+    game, channel = start_game(factions=["gob", "eri"])
+    game.add_tile("301", 0, "202")
+    player = game.get_player(1)
+    inter = FakeInteraction()
+    run(MoveButtons.moveTo(game, player, inter, "moveTo_201_interceptor_301_4_q0_all",
+                           PlayerHelper("1", player)))
+    assert "No move activations remain" in inter.followup.sent[-1][0]
+    assert reload(game).gamestate["board"]["201"]["player_ships"] == ["blue-int"]
+
+
+def test_a_passed_goblin_cannot_replay_a_second_upgrade(start_game, press, run):
+    game, channel = start_game(factions=["gob", "eri"])
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startUpgrade")
+    press(channel, 1, "FCIDblue_upgradeShip_2_interceptor_dummy")
+    press(channel, 1, "FCIDblue_selectOldPart_2_interceptor_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_2_interceptor_empty_hul_3_dummy")
+    assert reload(game).get_player(1)["upgrade_action_counters"] == 1
+    state = reload(game)
+    inter = FakeInteraction(channel)
+    run(UpgradeButtons.upgradeShip(state, state.get_player(1), inter, "upgradeShip_2_interceptor_dummy",
+                                   player_helper(state, "blue")))
+    assert "No Upgrade activations remain" in inter.followup.sent[-1][0]
+
+
+def test_split_die_fragile_preview_does_not_promise_extra_on_every_hit(make_game, no_random, run, quiet_combat):
+    game = _combat(make_game, ["blue-int", "red-drd"], "blue", "red", blue="hyd", red="gob")
+    game.get_player(1).update(interceptor_parts=["anc", "fus", "nud", "empty"], military_tech=["ans"])
+    game.gamestate["board"][POS]["player_ships"].append("red-sb")
+    no_random([6])
+    inter = FakeInteraction()
+    run(Combat.rollDice(game, "rollDice_101_blue_3_deleteMsg", inter))
+    prompts = [content for content, _kwargs in inter.channel.sent
+               if content and "choose what ship to hit" in content]
+    assert len(prompts) == 4
+    assert all("Fragile adds +1 once to this die." in content for content in prompts)
+    assert all("You will deal 2 damage." not in content for content in prompts)

@@ -42,6 +42,10 @@ class ResearchButtons:
                 and tech_type != tech_details["track"]):
             extra = FactionData.tech_masters_extra(player)
             surcharge = extra["first"] + extra["step"] * player.get("techMasterUses", 0)
+        if not free and not is_setup and cost > ResearchButtons.getPlayerTotalAvailableScience(player, game):
+            await interaction.followup.send("You do not have enough resources to research that technology.",
+                                            ephemeral=True)
+            return False
         game.playerResearchTech(game.get_player_from_color(player["color"]), tech, tech_type)
         if (FactionData.has(player, "tech_masters") and tech_details["track"] != "any"
                 and tech_type != tech_details["track"]):
@@ -76,7 +80,7 @@ class ResearchButtons:
                     val += player[resource_type] // trade_value * ratio
                     view.add_item(Button(label=f"Pay {trade_value} {resource_type.capitalize()}",
                                          style=button_style,
-                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}_{trade_value}"))
+                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}_{trade_value}_research"))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label="Get 1 Science", style=discord.ButtonStyle.red, emoji=emojiC,
@@ -91,16 +95,19 @@ class ResearchButtons:
                                                "Please restart the turn or manually adjust resources"
                                                " if for some reason you should have more", view=view2)
                 return
+            owed = player.get("researchOwed", 0) + cost - paid
+            player_helper.stats["researchOwed"] = owed
             msg = player_helper.adjust_science(-paid)
             game.update_player(player_helper)
             money_ratio = FactionData.of(player).get("money_trade_ratio", 1)
+            owed_note = f" {owed} Science still owed for this research.\n"
             if money_ratio > 1:
-                await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n"
+                await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n{owed_note}"
                                                "Please pay the rest of the cost by trading other resources "
                                                f"at your materials ratio of {trade_value}:1 or your money"
                                                f" ratio of {trade_value}:{money_ratio}.")
             else:
-                await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n"
+                await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n{owed_note}"
                                                "Please pay the rest of the cost by trading other resources"
                                                f" at your trade ratio ({trade_value}:1).")
             await interaction.channel.send("Payment buttons", view=view)
@@ -316,7 +323,7 @@ class ResearchButtons:
     @staticmethod
     def getPlayerTotalAvailableScience(player, game):
         extra = 0
-        if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
+        if player.get("colony_ships", 0) > 0 and FactionData.has(player, "colony_ship_resources"):
             extra += player["colony_ships"]
         trade_value = FactionData.science_trade_value(player)
         money_value = player["money"] // trade_value
@@ -330,6 +337,7 @@ class ResearchButtons:
         if not setup:
             await interaction.channel.send(f"{player['player_name']} is using their turn to research")
         if buttonCommand:
+            player_helper.stats.pop("researchOwed", None)
             player_helper.spend_influence_on_action("research")
             game.update_player(player_helper)
         drawing = DrawHelper(game.gamestate)
@@ -543,12 +551,27 @@ class ResearchButtons:
         resource_type = parts[1]
         # the ratio rides in the id (Goblins pay 6 for Science); ids posted before it existed carry none
         trade_value = int(parts[2]) if len(parts) > 2 else FactionData.trade_value(player, resource_type)
+        research = len(parts) > 3 and parts[3] == "research"
+        if research:
+            if "researchOwed" not in player:
+                await interaction.followup.send("That research payment is no longer available.", ephemeral=True)
+                return
+            if int(player["researchOwed"]) <= 0:
+                await interaction.followup.send("That research cost is already fully paid.", ephemeral=True)
+                return
         if trade_value > player[resource_type]:
             await interaction.channel.send(f"{player['player_name']} does not have enough {resource_type} to trade.")
             return
         msg = player_helper.adjust_resource(resource_type, -trade_value)
+        if research:
+            owed = int(player["researchOwed"]) - 1
+            player_helper.stats["researchOwed"] = owed
         game.update_player(player_helper)
         await interaction.channel.send(msg)
+        if research:
+            await interaction.channel.send(
+                "Research cost paid in full." if owed == 0
+                else f"Research payment recorded: 1 Science paid; {owed} Science still owed.")
 
     @staticmethod
     async def gain5resource(game: GamestateHelper, player, player_helper: PlayerHelper,

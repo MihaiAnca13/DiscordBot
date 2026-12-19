@@ -1451,7 +1451,8 @@ class GamestateHelper:
                 # Kurita: a battle marker travels with its tile
                 if str(x) in bonuses:
                     bonuses[str(spare)] = bonuses.pop(str(x))
-        free = next((x for x, tile in enumerate(track) if tile in ("amb", "mixed")), None)
+        free = next((x for x, tile in enumerate(track)
+                     if tile in ("amb", "mixed") and not PlayerHelper.is_reputation_only_slot(player, x)), None)
         if free is not None:
             return free
         # Full track: return the lowest tile anywhere, refilling its slot from a mixed slot if needed

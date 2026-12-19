@@ -227,6 +227,12 @@ class ButtonListener(commands.Cog):
                                                 ephemeral=True)
                 return
 
+        if (customID == "deleteMsg" and player is not None
+                and player.get("researchOwed", 0) > 0):
+            await interaction.followup.send(f"{interaction.user.mention}, you still owe "
+                                            f"{player['researchOwed']} Science for your research; pay it"
+                                            " with the trade buttons first.", ephemeral=True)
+            return
         # Save buttons already posted before the setup phase used the generic delete id.
         if customID == "deleteMsg" and any(
                 getattr(button, "label", None) == "Save For Future Upgrade Action"
