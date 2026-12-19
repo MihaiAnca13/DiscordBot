@@ -23,7 +23,8 @@ def one_per_class_label(player):
 
 
 def starbase_only_react(player, actions, mode):
-    return FactionData.starbase_react_bonus(player) and int(actions) == 1 and mode == "dummy"
+    return (FactionData.starbase_react_bonus(player) and int(actions) == 1 and mode == "dummy"
+            and player.get("reactUpgradeNeedsStarbase", False))
 
 
 # (source, target) -> (ships spent, ships gained, materials gained)
@@ -396,8 +397,11 @@ class UpgradeButtons:
             actions -= 1
             if discTileUpgrade == "dummy" and (
                     actions == FactionData.action_apt(player, "upgrade") - 1
-                    or starbase_only_react(player, actions, discTileUpgrade)):
+                    or (FactionData.starbase_react_bonus(player) and actions == 1)):
                 player_helper.spend_influence_on_action("upgrade")
+            if discTileUpgrade == "dummy":
+                player_helper.stats["reactUpgradeNeedsStarbase"] = bool(
+                    FactionData.starbase_react_bonus(player) and actions == 1 and ship != "starbase")
             if one_per_class(player) and discTileUpgrade == "dummy":
                 used = player_helper.stats.setdefault("battleFocusUsed", [])
                 key = PlayerHelper.blueprint_key(ship)
@@ -430,7 +434,8 @@ class UpgradeButtons:
         used = set(player_helper.stats.get("battleFocusUsed", []))
         free_editor = discTileUpgrade == "free" and not cog_free
         bonus_only = starbase_only_react(player, actions, discTileUpgrade)
-        if actions > 0 and (not player.get("passed") or bonus_only) and (discTileUpgrade != "free" or free_editor):
+        if actions > 0 and (not player.get("passed") or FactionData.starbase_react_bonus(player)) \
+                and (discTileUpgrade != "free" or free_editor):
             for ship2 in game.getShipsWithParts(player):
                 if hive_free and ship2 != "starbase":
                     continue

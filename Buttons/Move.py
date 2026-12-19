@@ -535,7 +535,8 @@ class MoveButtons:
         what = (f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
                 if moveCount == 0 and FactionData.has(player, "symbiotes")
                 else f"Moved a {Hive.ship_label(player, shipType)}")
-        if moveCount == 2 and shipType == "starbase" and FactionData.starbase_react_bonus(player):
+        if moveCount == 2 and shipType == "starbase" and FactionData.starbase_react_bonus(player) \
+                and buttonID.endswith("_sb"):
             what += " (Mobile Monasteries bonus)"
         await interaction.channel.send(f"{player['player_name']} {what} from "
                                        f"{game.get_tile_label(originT)} to {game.get_tile_label(destination)}.",
@@ -718,10 +719,14 @@ class MoveButtons:
         if moveCount > 0 and FactionData.action_apt(player, "move") > moveCount and not player.get("passed"):
             view.add_item(Button(label="Move an additional ship", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_startMove_{moveCount + 1}"))
-        if (moveCount == 1 and FactionData.starbase_react_bonus(player)
-                and MoveButtons.getListOfUnpinnedShipTiles(game, player, "sb")):
-            view.add_item(Button(label="Move a Starbase (bonus)", style=discord.ButtonStyle.green,
-                                 custom_id=f"FCID{player['color']}_startMove_2_sb"))
+        if moveCount == 1 and FactionData.starbase_react_bonus(player):
+            if game.getShipShortName(shipType) == "sb":
+                if MoveButtons.getListOfUnpinnedShipTiles(game, player, "all"):
+                    view.add_item(Button(label="Move an additional ship", style=discord.ButtonStyle.green,
+                                         custom_id=f"FCID{player['color']}_startMove_2"))
+            elif MoveButtons.getListOfUnpinnedShipTiles(game, player, "sb"):
+                view.add_item(Button(label="Move a Starbase (bonus)", style=discord.ButtonStyle.green,
+                                     custom_id=f"FCID{player['color']}_startMove_2_sb"))
         if (queue_remaining > 0 and moveCount > 0 and FactionData.action_apt(player, "move") > moveCount
                 and not player.get("passed")):
             view.add_item(Button(label=f"Move next queued {Hive.ship_label(player, shipType)} to {destination_label}"

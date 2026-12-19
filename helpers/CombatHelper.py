@@ -284,6 +284,7 @@ class Combat:
         tile.pop("pounceRound", None)
         tile.pop("nineLivesPending", None)
         tile.pop("nineLivesRiftBackfire", None)
+        tile.pop("nineLivesBlankBackfire", None)
         tile.pop("nineLivesOldLength", None)
         tile.pop("gnatsPending", None)
         tile.pop("lyraRerollPending", None)
@@ -1239,17 +1240,19 @@ class Combat:
         await channel.send(summary, file=file)
 
     @staticmethod
-    def getRiftBackfireAllocation(game: GamestateHelper, colorOrAI, player_ships, pos, totalDamage):
-        """Pool a salvo's rift backfire over the owner's rift ships.
+    def getRiftBackfireAllocation(game: GamestateHelper, colorOrAI, player_ships, pos, totalDamage,
+                                  ship_type=None):
+        """Pool a salvo's backfire over the ships that can take it.
         Destroy largest to smallest if possible, else deal as much damage as
         possible in that order."""
         entries = []
         for _speed, shipType, _amount in Combat.getCombatantShipsBySpeed(game, colorOrAI, player_ships, pos):
+            if ship_type is not None and shipType != ship_type:
+                continue
             ship = colorOrAI + "-" + shipType
             player = game.get_player_from_color(colorOrAI)
             shipModel = PlayerShip(game.gamestate["players"][player], shipType, pos)
-            if "pink" not in shipModel.dice and not FactionData.has(
-                    game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons"):
+            if ship_type is None and "pink" not in shipModel.dice:
                 continue
             for target in game.damage_targets(pos, ship):
                 needed = shipModel.hull + 1 - game.ship_damage(pos, target)
@@ -1326,8 +1329,9 @@ class Combat:
                     owner, ship_type = target.split("-", 1)
                     ship_class = models[target].ship_type if owner != "ai" else ship_type.replace("adv", "")
                     current, *remaining = damage[target]
-                    current += Carapace.incoming_damage(
+                    incoming = Carapace.incoming_damage(
                         game, pos, owner, ship_class, colorOrAI, dice[die_index][1])
+                    current += incoming + Combat.fragile_bonus(game, pos, owner, colorOrAI, incoming)
                     if current > models[target].hull:
                         next_destroyed[target] += 1
                     else:
@@ -1342,18 +1346,21 @@ class Combat:
 
     @staticmethod
     async def applyRiftBackfire(game: GamestateHelper, colorOrAI, interaction: discord.Interaction, pos, totalDamage,
-                                deferEnd: bool = False):
+                                deferEnd: bool = False, ship_type=None):
         tile = game.gamestate["board"][pos]
         if tile.get("nineLivesPending"):
             # A shooter lost to backfire still gets all the hits from this salvo.
-            pending = tile.setdefault("nineLivesRiftBackfire", {})
-            pending[colorOrAI] = pending.get(colorOrAI, 0) + totalDamage
+            if ship_type is None:
+                pending = tile.setdefault("nineLivesRiftBackfire", {})
+                pending[colorOrAI] = pending.get(colorOrAI, 0) + totalDamage
+            else:
+                tile.setdefault("nineLivesBlankBackfire", []).append([colorOrAI, ship_type, totalDamage])
             game.update()
             return
         reports = []
         for ship, damage in Combat.getRiftBackfireAllocation(game, colorOrAI,
                                                              game.gamestate["board"][pos]["player_ships"][:],
-                                                             pos, totalDamage):
+                                                             pos, totalDamage, ship_type):
             buttonID = f"assignHitTo_{pos}_{colorOrAI}_{ship}_1_{damage}"
             await Combat.assignHitTo(game, buttonID, interaction, False, deferEnd=deferEnd, reports=reports)
         await Combat.sendCombatReports(interaction.channel, reports, game)
@@ -1703,10 +1710,8 @@ class Combat:
                         # A Rift miss can still backfire or be rerolled by Lyra.
                         for hit in hits or ([0] if die == "pink" else []):
                             dieNums.append([random_number, hit, die, source, roll_id, die_total, x])
-                        # Pool non-Rift Goblin blanks with Rift backfire.
                         if (random_number == 1 and die != "pink"
                                 and FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "goblin_weapons")):
-                            shipRiftBackfire += 1
                             goblin_blanks += 1
                 if computerVal > 0:
                     msg += Combat.computer_message(game, pos, colorOrAI, speed, computerVal, shipModel)
@@ -1909,6 +1914,10 @@ class Combat:
                     if shipRiftBackfire > 0:
                         await Combat.applyRiftBackfire(game, colorOrAI, interaction, pos, shipRiftBackfire,
                                                        deferEnd=True)
+                        deferredEnd = True
+                    if goblin_blanks > 0:
+                        await Combat.applyRiftBackfire(game, colorOrAI, interaction, pos, goblin_blanks,
+                                                       deferEnd=True, ship_type=rollerType)
                         deferredEnd = True
 
         if (deferredEnd and not is_wolf
@@ -2578,6 +2587,9 @@ class Combat:
         if not pending:
             for roller, damage in tile.pop("nineLivesRiftBackfire", {}).items():
                 await Combat.applyRiftBackfire(game, roller, interaction, pos, damage, deferEnd=True)
+            for roller, ship_type, damage in tile.pop("nineLivesBlankBackfire", []):
+                await Combat.applyRiftBackfire(game, roller, interaction, pos, damage, deferEnd=True,
+                                               ship_type=ship_type)
             old_length = tile.pop("nineLivesOldLength", len(Combat.findPlayersInTile(game, pos)))
             if len(Combat.findPlayersInTile(game, pos)) != old_length:
                 await Combat.checkCombatEnd(game, interaction, pos, old_length)

@@ -284,3 +284,39 @@ def test_the_missile_summary_is_posted_before_the_fates_prompt(make_game, no_ran
     run(Combat.rollDice(game, f"rollDice_{POS}_blue_103_deleteMsg", inter))
     assert pending_fates(game)
     assert "rolled the following missiles" in inter.channel.sent[0][0]
+
+
+def test_a_starbase_first_react_move_leaves_the_normal_move_available(monastery, press):
+    game, channel = monastery
+    game.gamestate["board"]["201"]["player_ships"].append("blue-cru")
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startMove")
+    press(channel, 1, "FCIDblue_moveFrom_201_1")
+    press(channel, 1, "FCIDblue_moveThisShip_201_starbase_1_all")
+    press(channel, 1, "FCIDblue_moveTo_201_starbase_301_1_q0_all")
+    assert "FCIDblue_startMove_2" in buttons(channel)
+    assert "FCIDblue_startMove_2_sb" not in buttons(channel)
+    press(channel, 1, "FCIDblue_startMove_2")
+    press(channel, 1, "FCIDblue_moveFrom_201_2")
+    assert "FCIDblue_moveThisShip_201_cruiser_2_all" in buttons(channel)
+    press(channel, 1, "FCIDblue_moveThisShip_201_cruiser_2_all")
+    press(channel, 1, "FCIDblue_moveTo_201_cruiser_301_2_q0_all")
+    assert reload(game).get_player(1)["move_action_counters"] == 1
+
+
+def test_a_starbase_first_react_upgrade_leaves_the_normal_upgrade_available(start_game, run, press):
+    game, channel = start_game(factions=["sent", "eri"])
+    game.get_player(1)["passed"] = True
+    game.update()
+    press(channel, 1, "FCIDblue_startUpgrade")
+    press(channel, 1, "FCIDblue_upgradeShip_2_starbase_dummy")
+    press(channel, 1, "FCIDblue_selectOldPart_2_starbase_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_2_starbase_empty_hul_3_dummy")
+    assert "FCIDblue_upgradeShip_1_interceptor_dummy" in buttons(channel)
+    press(channel, 1, "FCIDblue_upgradeShip_1_interceptor_dummy")
+    press(channel, 1, "FCIDblue_selectOldPart_1_interceptor_empty_dummy_3")
+    press(channel, 1, "FCIDblue_chooseUpgrade_1_interceptor_empty_hul_3_dummy")
+    state = reload(game)
+    assert state.get_player(1)["interceptor_parts"][3] == "hul"
+    assert state.get_player(1)["upgrade_action_counters"] == 1

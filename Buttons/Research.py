@@ -97,12 +97,12 @@ class ResearchButtons:
             if money_ratio > 1:
                 await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n"
                                                "Please pay the rest of the cost by trading other resources "
-                                               f"at your materials ratio of {player['trade_value']}:1 or your money"
-                                               f" ratio of {player['trade_value']}:{money_ratio}.")
+                                               f"at your materials ratio of {trade_value}:1 or your money"
+                                               f" ratio of {trade_value}:{money_ratio}.")
             else:
                 await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n"
                                                "Please pay the rest of the cost by trading other resources"
-                                               f" at your trade ratio ({player['trade_value']}:1).")
+                                               f" at your trade ratio ({trade_value}:1).")
             await interaction.channel.send("Payment buttons", view=view)
 
         if tech_details["art_pt"] != 0:

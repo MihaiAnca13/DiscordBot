@@ -1,6 +1,5 @@
 """Goblin Confederacy: Goblin Weapons, Fragile, Pest, Halve Science, 6:1 science trade, Buy 1 Get 1 Free."""
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -124,7 +123,7 @@ def test_the_free_tech_offer_skips_techs_the_goblins_own(make_game, run):
         "FCIDblue_getTech_plc_military_free", "FCIDblue_declineFreeTech"]
 
 
-@pytest.mark.parametrize("finish", ["declineFreeTech", "deleteMsg", "finishAction", "endTurn"])
+@pytest.mark.parametrize("finish", ["declineFreeTech", "finishAction", "endTurn"])
 def test_free_tech_offer_expires_on_decline_or_turn_completion(start_game, run, press, finish):
     game, channel = start_game(factions=["gob", "eri"])
     with open("data/techs.json") as source:
@@ -134,8 +133,6 @@ def test_free_tech_offer_expires_on_decline_or_turn_completion(start_game, run, 
     assert len(channel.messages) > 1
     stale_button = channel.sent[0][1]["view"].children[0].custom_id
     decline = channel.message_with("FCIDblue_declineFreeTech")
-    if finish == "deleteMsg":
-        decline.components = [SimpleNamespace(children=[SimpleNamespace(label="Decline free tech")])]
     press(channel, 1, f"FCIDblue_{finish}", decline)
     assert "freeTechOffer" not in reload(game).get_player(1)
     press(channel, 1, stale_button)
@@ -214,3 +211,43 @@ def test_a_science_discovery_tile_is_halved_for_the_goblins(make_game, run, fact
     run(DiscoveryTileButtons.usedDiscForAbility(game, PlayerHelper("1", player), FakeInteraction(),
                                                 f"usedDiscForAbility_sci_{POS}", player))
     assert player["science"] == gained
+
+
+def test_goblin_blank_hits_only_the_firing_ship_type(make_game, no_random, run, quiet_combat):
+    game = _combat(make_game, ["blue-int", "blue-drd", "red-cru"], "blue", "red")
+    speed = next(s for s, ship, _n in Combat.getCombatantShipsBySpeed(
+        game, "blue", game.gamestate["board"]["101"]["player_ships"], "101") if ship == "int")
+    no_random([1])
+    run(Combat.rollDice(game, f"rollDice_101_blue_{speed}_deleteMsg", FakeInteraction()))
+    tile = game.gamestate["board"]["101"]
+    assert "blue-int" not in tile["player_ships"]
+    assert "blue-drd" in tile["player_ships"]
+    assert tile.get("damage_tracker", {}).get("blue-drd", 0) == 0
+
+
+def test_goblin_trade_prompt_names_the_science_rate(make_game, run, quiet_combat):
+    game = make_game({"players": {"1": player_stats("gob", science=0, materials=30)},
+                      "available_techs": ["plc"], "board": {}})
+    player = game.gamestate["players"]["1"]
+    tech = {"base_cost": 4, "min_cost": 3, "name": "Plasma Cannon", "track": "military",
+            "art_pt": 0, "infdisc": 0, "activ1": 0, "dtile": 0}
+    inter = FakeInteraction()
+    run(ResearchButtons.handle_specific_tech_selection(
+        inter, game, player, PlayerHelper("1", player), tech, "military", "plc"))
+    assert any("6:1" in content for content, _ in inter.channel.sent)
+
+
+def test_ai_allocation_accounts_for_fragile(make_game, monkeypatch):
+    from types import SimpleNamespace
+    import helpers.CombatHelper as combat_helper
+    game = make_game({
+        "players": {"1": player_stats("gob", color="blue")},
+        "board": {"101": {"owner": 0, "sector": 101, "disctile": 0,
+                          "player_ships": ["ai-anc", "blue-cru", "blue-int"]}},
+    })
+    monkeypatch.setattr(Combat, "getOpponentUnitsThatCanBeHit", staticmethod(
+        lambda *args: ["blue-cru", "blue-int"]))
+    monkeypatch.setattr(combat_helper, "PlayerShip", lambda player, ship_type, _pos=None: SimpleNamespace(
+        ship_type="cruiser" if ship_type == "cru" else "interceptor",
+        hull=1 if ship_type == "cru" else 0, cost=4 if ship_type == "cru" else 2, dice=[]))
+    assert Combat.getAIHitAllocation(game, "ai", "101", 2, [[5, 1, "yellow"]], 0) == ["blue-cru"]

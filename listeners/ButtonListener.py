@@ -232,10 +232,6 @@ class ButtonListener(commands.Cog):
                 getattr(button, "label", None) == "Save For Future Upgrade Action"
                 for row in interaction.message.components for button in getattr(row, "children", [])):
             customID = "saveDiscoveryPart"
-        elif customID == "deleteMsg" and any(
-                getattr(button, "label", None) == "Decline free tech"
-                for row in interaction.message.components for button in getattr(row, "children", [])):
-            customID = "declineFreeTech"
         if "deleteMsg" in customID:
             await interaction.message.delete()
         if customID == "showGame":
