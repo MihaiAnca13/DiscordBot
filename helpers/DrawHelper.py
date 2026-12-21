@@ -39,6 +39,21 @@ def load_properties(path):
     return _properties_cache[path]
 
 
+def ship_paste_origin(snap, ship_type, offset=0, mult=1024 / 345):
+    """Top-left corner where board_tile_image pastes a ship of this type."""
+    size = int(70 * mult)
+    x, y = snap
+    if "drd" in ship_type or "cru" in ship_type:
+        x -= 30
+        y -= 30
+    if "sb" in ship_type:
+        y -= 30
+    if ship_type in ("orb", "ai"):
+        size = int(110 * mult)
+    return (int(345 / 1024 * mult * x + offset - size / 2),
+            int(345 / 1024 * mult * y + offset - size / 2))
+
+
 _resized_cache = {}
 
 class DrawHelper:
@@ -373,7 +388,6 @@ class DrawHelper:
                     if "-" not in ship:
                         continue
                     ship_type = ship.split("-")[1]  # Extract ship type
-                    size = int(70 * mult)
                     unit = ship.removesuffix("adv")
                     if unit not in damage_by_ship:
                         damage_by_ship[unit] = iter(damage for damage in ship_damage_slots(ship_tile, unit)
@@ -382,11 +396,9 @@ class DrawHelper:
                     if ship_type in ["gcds", "gcdsadv", "anc", "ancadv", "grd", "grdadv"]:
                         ship = ship_type.replace("adv", "")
                         ship_type = "ai"
-                        size = int(110 * mult)
                     if ship_type == "orb" or ship_type == "mon":
                         ship = ship_type
                         if ship_type == "orb":
-                            size = int(110 * mult)
                             if ship_tile["owner"] != 0:
                                 owner = self.getPlayerObjectFromColor(ship_tile["owner"])
                                 if all([FactionData.has(owner, "orbital_pop_ships"),
@@ -406,16 +418,7 @@ class DrawHelper:
 
                     if ship_type not in counts:
                         counts[ship_type] = 0
-                    xCordToUse = coords[0]
-                    yCordToUse = coords[1]
-                    if "drd" in ship_type or "cru" in ship_type:
-                        xCordToUse -= 30
-                        yCordToUse -= 30
-                    if "sb" in ship_type:
-                        yCordToUse -= 30
-
-                    x = int(345 / 1024 * mult * xCordToUse + counts[ship_type] - size / 2)
-                    y = int(345 / 1024 * mult * yCordToUse + counts[ship_type] - size / 2)
+                    x, y = ship_paste_origin(coords, ship_type, counts[ship_type], mult)
                     tile_image.paste(ship_image, (x, y), mask=ship_image)
                     damage_markers.extend((x + int((15 + 10 * marker) * mult), y + int(35 * mult))
                                           for marker in range(damage))
