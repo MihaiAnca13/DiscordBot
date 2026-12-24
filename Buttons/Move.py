@@ -508,7 +508,7 @@ class MoveButtons:
         phase = buttonID.rsplit("_", 1)[1] if nested else ""
         ship_filter = "all" if nested else (buttonID.split("_")[3] if len(buttonID.split("_")) > 3 else "all")
         if (str(moveCount) == "0" and player.get("reaverFreeMove") is None
-                and not (FactionData.has(player, "harvester") and ship_filter == "sb")):
+                and not FactionData.has(player, "harvester")):
             await interaction.followup.send("That free move is no longer available.", ephemeral=True)
             return
         view = MoveButtons.buildShipTypeView(game, player, originT, moveCount, ship_filter, nested, phase)
@@ -624,7 +624,7 @@ class MoveButtons:
         phase = buttonID.rsplit("_", 1)[1] if nested else ""
         ship_filter = "all" if nested else (buttonID.split("_")[4] if len(buttonID.split("_")) > 4 else "all")
         if (str(moveCount) == "0" and player.get("reaverFreeMove") is None
-                and not (FactionData.has(player, "harvester") and ship_filter == "sb")):
+                and not FactionData.has(player, "harvester")):
             await interaction.followup.send("That free move is no longer available.", ephemeral=True)
             return
         suffix = f"_herRegroup_{phase}" if nested else f"_{ship_filter}"
