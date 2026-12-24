@@ -236,7 +236,7 @@ def test_upgrade_part_menu_save_button_completes_pre_game_discovery(
     upgrade_menu = press(channel, 2, find_button(channel, "FCIDblue_upgradeShip_1_interceptor_anm"))
     save_button = next(button.custom_id for button in upgrade_menu.message.edited["view"].children
                        if button.label == "Save For Future Upgrade Action")
-    assert save_button == "FCIDblue_saveDiscoveryPart"
+    assert save_button == "FCIDblue_saveDiscoveryPart_anm"
     if legacy_button:
         save_button = "FCIDblue_deleteMsg"
         for button in upgrade_menu.message.edited["view"].children:

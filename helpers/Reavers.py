@@ -82,3 +82,37 @@ def steal_choices(destroyed_ships):
 
 def part_name(part):
     return _part_names().get(part, {}).get("name", part)
+
+
+SHIP_DISPLAY = {"int": "Interceptor", "cru": "Cruiser", "drd": "Dreadnought", "sb": "Starbase"}
+AI_DISPLAY = {"anc": "Ancient", "grd": "Guardian", "gcds": "GCDS"}
+
+
+def source_label(game, entry):
+    """The destroyed ship as players read it: owner + class, or Ancient/Guardian/GCDS."""
+    kind = str(entry.get("kind", ""))
+    owner = entry.get("owner")
+    if owner == "ai" or kind.startswith("ai-"):
+        base = kind.replace("ai-", "").replace("adv", "").replace("wa", "")
+        return AI_DISPLAY.get(base, base or "AI ship")
+    player = game.getPlayerObjectFromColor(owner)
+    owner_name = (player or {}).get("name", str(owner or "unknown player"))
+    return f"{owner_name} {SHIP_DISPLAY.get(kind, kind or 'ship')}"
+
+
+def destroyed_descriptions(game, destroyed_ships):
+    """Part -> first destroyed source label, and the unique labels that offered parts."""
+    sources, labels = {}, []
+    for entry in destroyed_ships:
+        parts = entry.get("parts")
+        if parts is None:
+            parts = ai_parts(entry.get("kind", ""))
+        parts = stealable(parts)
+        if not parts:
+            continue
+        label = source_label(game, entry)
+        if label not in labels:
+            labels.append(label)
+        for part in parts:
+            sources.setdefault(part, label)
+    return sources, labels

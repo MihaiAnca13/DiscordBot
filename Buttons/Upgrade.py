@@ -219,7 +219,7 @@ class UpgradeButtons:
         # only a discovery tile part can be saved for a later Upgrade action
         if is_free_part_mode(player, discTileUpgrade):
             view.add_item(Button(label="Save For Future Upgrade Action", style=discord.ButtonStyle.red,
-                                 custom_id=f"FCID{player['color']}_saveDiscoveryPart"))
+                                 custom_id=f"FCID{player['color']}_saveDiscoveryPart_{discTileUpgrade}"))
         if button:
             await interaction.message.delete()
             if discTileUpgrade == "dummy" and actions == str(FactionData.action_apt(player, "upgrade")):
@@ -323,7 +323,7 @@ class UpgradeButtons:
                                      custom_id=f"FCID{player['color']}_hiveRestartHarvest"))
         if is_free_part_mode(player, discTileUpgrade):
             view.add_item(Button(label="Save For Future Upgrade Action", style=discord.ButtonStyle.red,
-                                 custom_id=f"FCID{player['color']}_saveDiscoveryPart"))
+                                 custom_id=f"FCID{player['color']}_saveDiscoveryPart_{discTileUpgrade}"))
         await UpgradeButtons.showMenu(interaction, f"{interaction.user.mention}, "
                                                    f"pick which part of your {Hive.ship_label(player, ship)} to replace or remove.", view)
 
@@ -414,7 +414,9 @@ class UpgradeButtons:
                                 " it can then only move with a Carrier, cannot retreat without one and may not"
                                 " fire Rift Weapons).")
             else:
-                removal_note = " Selecting 'Empty' restores this Interceptor's printed Drive for free."
+                restored = part_stats.get(base_part, {}).get("name", base_part)
+                removal_note = (f" Selecting 'Empty' or {restored} restores this Interceptor's printed"
+                                " Drive for free.")
         await UpgradeButtons.showMenu(interaction, f"{interaction.user.mention}, replace "
                                       f"{part_stats[oldPart]['name']} on your {Hive.ship_label(player, ship)} with which part?"
                                       f"{removal_note}{slot_note}", view)

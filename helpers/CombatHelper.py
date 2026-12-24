@@ -2009,7 +2009,8 @@ class Combat:
             for index, miss in enumerate(state["misses"]):
                 if miss[3] != "pink" and state["sixes"].get(miss[0]):
                     view.add_item(Button(
-                        label=f"Convert a {Combat.shipLabel(game, color, miss[0])} miss ({miss[2]} damage)",
+                        label=f"Convert {Hive.with_article(Combat.shipLabel(game, color, miss[0]))} miss "
+                              f"({miss[2]} damage)",
                         style=discord.ButtonStyle.green,
                         custom_id=f"FCID{color}_wolfPackConvert_{pos}_{index}"))
             view.add_item(Button(label="Save a Reroll", style=discord.ButtonStyle.blurple,
@@ -2030,7 +2031,7 @@ class Combat:
                 for index in rerollable:
                     miss = state["misses"][index]
                     view.add_item(Button(
-                        label=f"Reroll a {Combat.shipLabel(game, color, miss[0])} miss",
+                        label=f"Reroll {Hive.with_article(Combat.shipLabel(game, color, miss[0]))} miss",
                         style=discord.ButtonStyle.green,
                         custom_id=f"FCID{color}_wolfPackReroll_{pos}_{index}"))
                 view.add_item(Button(label="Decline", style=discord.ButtonStyle.red,
@@ -3796,6 +3797,7 @@ class Combat:
         destroyed = tile.pop("destroyedShips", [])
         choices = Reavers.steal_choices(destroyed)
         if choices:
+            sources, destroyed_labels = Reavers.destroyed_descriptions(game, destroyed)
             for color in survivors:
                 if color == "ai":
                     continue
@@ -3804,10 +3806,13 @@ class Combat:
                     continue
                 key = f"{pos}-{color}"
                 game.gamestate.setdefault("stealOffers", {})[key] = {
-                    "parts": choices, "position": pos, "color": color}
+                    "parts": choices, "sources": sources, "destroyed": destroyed_labels,
+                    "position": pos, "color": color}
+                where = f" in tile {pos} (destroyed: {', '.join(destroyed_labels)})" if destroyed_labels \
+                    else f" in tile {pos}"
                 await interaction.channel.send(
                     f"{reaver['player_name']}, Steal: choose 1 non-Ancient ship part copied from a destroyed"
-                    " ship to place now or keep for a future Upgrade Action.",
+                    f" ship{where} to place now or keep for a future Upgrade Action.",
                     view=Combat.stealView(color, pos, choices))
         for playerColor in players:
             game.gamestate["board"][pos].pop("retreatPenalty" + playerColor, None)
@@ -3877,9 +3882,11 @@ class Combat:
         game.update_player(player_helper)
         if interaction.message is not None:
             await interaction.message.edit(view=None)
+        source = offer.get("sources", {}).get(part)
+        source_text = f" from a destroyed {source} in tile {pos}" if source else " from a destroyed ship"
         name = Reavers.part_name(part)
         await interaction.channel.send(
-            f"{player['player_name']} used Steal: copied the {name} from a destroyed ship."
+            f"{player['player_name']} used Steal: copied the {name}{source_text}."
             " It may be placed now or kept for a future Upgrade Action.")
         await UpgradeButtons.startUpgrade(game, player, interaction, False, part, "dum")
 
@@ -3898,7 +3905,8 @@ class Combat:
         game.update()
         if interaction.message is not None:
             await interaction.message.edit(view=None)
-        await interaction.channel.send(f"{player['player_name']} declined Steal.")
+        where = f" in tile {pos}" if pos else ""
+        await interaction.channel.send(f"{player['player_name']} declined Steal{where}.")
 
     @staticmethod
     async def checkCombatEnd(game: GamestateHelper, interaction: discord.Interaction, pos: str, oldLength: int):
@@ -4102,10 +4110,12 @@ class Combat:
                 tile.setdefault("fragileDice", []).append(f"{die_id}:{shipOwner}")
             damage = game.add_damage(target, pos, damage_value)
             if colorOrAI != "ai":
-                msg = (f"{interaction.user.mention} dealt {damage_value} damage to a"
-                       f" {Combat.shipLabel(game, shipOwner, shipType)}{suffix} with a die that rolled a {str(dieNum)}. ")
+                msg = (f"{interaction.user.mention} dealt {damage_value} damage to "
+                       f"{Hive.with_article(Combat.shipLabel(game, shipOwner, shipType))}{suffix} "
+                       f"with a die that rolled a {str(dieNum)}. ")
             else:
-                msg = (f"The AI dealt {damage_value} damage to a {Combat.shipLabel(game, shipOwner, shipType)}{suffix}"
+                msg = (f"The AI dealt {damage_value} damage to "
+                       f"{Hive.with_article(Combat.shipLabel(game, shipOwner, shipType))}{suffix}"
                        f" with a die that rolled a {str(dieNum)}. ")
             if (int(dieNum) == 1 and shipOwner == colorOrAI and shipOwner != "ai"
                     and FactionData.has(game.getPlayerObjectFromColor(shipOwner), "goblin_weapons")

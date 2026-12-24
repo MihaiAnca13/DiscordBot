@@ -262,6 +262,8 @@ def test_dwarf_upgrade_removes_printed_nuclear_drive_and_restores_it(make_game, 
     restore_removal = next(cid for cid in _view_ids(inter) if "selectOldPart_2_interceptor_empty_dummy_2" in cid)
     run(UpgradeButtons.selectOldPart(state, player, inter, restore_removal.removeprefix("FCIDblue_"),
                                      player_helper(state, "blue")))
+    assert "Selecting 'Empty' or Nuclear Drive restores this Interceptor's printed Drive for free." \
+        in inter.message.edited["content"]
     restore_button = next(cid for cid in _view_ids(inter)
                           if "chooseUpgrade" in cid and "_nud_" in cid)
     result = run(UpgradeButtons.chooseUpgrade(

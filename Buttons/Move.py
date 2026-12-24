@@ -673,7 +673,8 @@ class MoveButtons:
         prefix = ("Reaver free Interceptor move: " if str(moveCount) == "0"
                   and player.get("reaverFreeMove") is not None else "")
         await interaction.channel.send(f"{player['player_name']}, {prefix}select the tile you would like to move "
-                                       f"a {Hive.ship_label(player, shipType)} from {game.get_tile_label(originT)} to.", view=view)
+                                       f"{Hive.with_article(Hive.ship_label(player, shipType))} from "
+                                       f"{game.get_tile_label(originT)} to.", view=view)
         for page in extra_pages:
             page_view = View()
             for button in page:
@@ -772,13 +773,14 @@ class MoveButtons:
         moved = game.move_unit(shipName, originT, destination)
         game.fixshipsOrder(destination)
         drawing = DrawHelper(game.gamestate)
-        shown = Hive.ship_label(player, shipType).capitalize()
+        label = Hive.ship_label(player, shipType)
+        shown = label.capitalize()
         if moveCount == 0 and reaver_free:
             what = "Reaver: moved 1 Interceptor for free"
         elif moveCount == 0 and FactionData.has(player, "symbiotes"):
-            what = f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
+            what = f"Symbiote teleport: moved {Hive.with_article(shown)}"
         else:
-            what = f"Moved a {Hive.ship_label(player, shipType)}"
+            what = f"Moved {Hive.with_article(label)}"
         if moveCount == 2 and shipType == "starbase" and FactionData.starbase_react_bonus(player) \
                 and buttonID.endswith("_sb"):
             what += " (Mobile Monasteries bonus)"
@@ -879,7 +881,7 @@ class MoveButtons:
                 elif moveCount == 2:
                     player_helper.stats["reactMoveNeedsStarbase"] = False
         game.update_player(player_helper)
-        player_helper.specifyDetailsOfAction(f"Moved a {Hive.ship_label(player, shipType)} from {originT} to {destination}.")
+        player_helper.specifyDetailsOfAction(f"Moved {Hive.with_article(Hive.ship_label(player, shipType))} from {originT} to {destination}.")
         game.update_player(player_helper)
         if symbiote:  # the carrier already paid for this move
             return
@@ -1141,7 +1143,7 @@ class MoveButtons:
         for short, name in (("int", "interceptor"), ("cru", "cruiser"), ("drd", "dreadnought")):
             if Hive.SHIP_RANK[short] < moved_rank and MoveButtons.getMovableShipsOfType(game, player, origin, name):
                 eligible.append(name)
-                view.add_item(Button(label=f"Teleport a {name}", style=discord.ButtonStyle.green,
+                view.add_item(Button(label=f"Teleport {Hive.with_article(name)}", style=discord.ButtonStyle.green,
                                      emoji=Emoji.getEmojiByName(player["color"] + short),
                                      custom_id=f"FCID{player['color']}_moveTo_{origin}_{name}_{destination}_0_q0"))
         if view.children:

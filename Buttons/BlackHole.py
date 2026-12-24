@@ -109,7 +109,7 @@ class BlackHoleButtons:
                 returned = game.damage_targets(destination, ship)[-1]
                 game.add_damage(returned, destination, amount)
         shipName = game.getShipFullName(ship.split("-")[1])
-        await interaction.channel.send(f"{player['player_name']} put a {shipName} in tile {tile}"
+        await interaction.channel.send(f"{player['player_name']} put {Hive.with_article(shipName)} in tile {tile}"
                                        " using the Black Hole return feature.")
         owner = game.gamestate["board"][destination]["owner"]
         if (owner != 0 and isinstance(owner, str) and owner != player["color"]

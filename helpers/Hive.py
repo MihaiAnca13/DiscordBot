@@ -51,6 +51,11 @@ def ship_label(player, ship):
     return "Queen" if ship in ("starbase", "sb") and has_queen(player) else ship
 
 
+def with_article(label):
+    """'an interceptor' / 'a cruiser' for player-facing sentences."""
+    return f"{'an' if label[:1].lower() in 'aeiou' else 'a'} {label}"
+
+
 def locked_slots(player):
     return [index for index, part in enumerate(player["starbase_parts"]) if part == "lck"]
 

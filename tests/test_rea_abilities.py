@@ -43,6 +43,17 @@ def _move_game(make_game, ships=("blue-cru", "blue-int"), adjacent=True, **stats
 
 # ---- Reaver: free Interceptor move whenever another ship moves ----
 
+def test_move_messages_use_an_interceptor(make_game, run):
+    game = _move_game(make_game, ships=("blue-int",))
+    channel = FakeChannel()
+    run(MoveButtons.moveTo(game, game.get_player(1), FakeInteraction(channel),
+                           "moveTo_101_interceptor_102_1_q0_all", player_helper(game, "blue")))
+    assert any("Moved an interceptor from 101 to 102." in str(content)
+               for content, _ in channel.sent)
+    assert not any("a interceptor" in str(content) for content, _ in channel.sent)
+    assert reload(game).get_player(1)["detailsOflastAction"].startswith("Moved an interceptor from 101 to 102.")
+
+
 def test_reaver_free_int_move_follows_a_other_ship_move_once(make_game, run):
     game = _move_game(make_game, ships=("blue-cru", "blue-cru", "blue-int"))
     channel = FakeChannel()
@@ -52,6 +63,7 @@ def test_reaver_free_int_move_follows_a_other_ship_move_once(make_game, run):
                            "moveTo_101_cruiser_102_1_q0_all", player_helper(game, "blue")))
     state = reload(game)
     assert "blue-cru" in state.gamestate["board"]["102"]["player_ships"]
+    assert any("Moved a cruiser from 101 to 102." in str(content) for content, _ in channel.sent)
     assert state.get_player(1)["influence_discs"] == start_discs - 1
     assert state.get_player(1)["move_action_counters"] == 1
     menu = buttons(channel)
@@ -433,6 +445,7 @@ def test_steal_prompts_for_unique_non_ancient_player_ship_parts(make_game, run):
     assert "FCIDblue_stealPart_101_socha" not in prompt_buttons
     assert "FCIDblue_stealDecline_101" in prompt_buttons
     assert any("Steal: choose 1 non-Ancient ship part" in str(content)
+               and "in tile 101" in str(content) and "destroyed:" in str(content)
                for content, _ in channel.sent)
 
 
@@ -542,9 +555,13 @@ def test_steal_choice_is_single_use_and_opens_free_placement_or_save(make_game, 
     assert "stealOffers" not in state.gamestate
     assert state.get_player(1)["ancient_parts"] == ["gas"]
     menu = buttons(channel)
-    assert menu.get("FCIDblue_saveDiscoveryPart") == "Save For Future Upgrade Action"
+    save_id = next(cid for cid in menu if cid.startswith("FCIDblue_saveDiscoveryPart"))
+    assert save_id == "FCIDblue_saveDiscoveryPart_gas"
+    assert menu[save_id] == "Save For Future Upgrade Action"
     assert "FCIDblue_upgradeShip_1_interceptor_gas" in menu
     assert "gas" in PlayerHelper("1", state.get_player(1)).getAvailableShipParts()
+    assert any(f"copied the {Reavers.part_name('gas')} from a destroyed" in str(content)
+               and "tile 101" in str(content) for content, _ in channel.sent)
 
     # The same offer cannot be answered twice.
     state = reload(game)
@@ -554,12 +571,14 @@ def test_steal_choice_is_single_use_and_opens_free_placement_or_save(make_game, 
     assert any("no longer available" in str(content) for content, _ in second.followup.sent)
     assert reload(game).get_player(1)["ancient_parts"] == ["gas"]
 
-    # Save keeps the part without installing it.
+    # Save keeps the part without installing it and posts a confirmation naming it.
     parts_before = list(reload(game).get_player(1)["interceptor_parts"])
-    press(channel, 1, "FCIDblue_saveDiscoveryPart")
+    press(channel, 1, save_id)
     state = reload(game)
     assert state.get_player(1)["ancient_parts"] == ["gas"]
     assert state.get_player(1)["interceptor_parts"] == parts_before
+    assert any(f"saved the {Reavers.part_name('gas')} for a future Upgrade Action" in str(content)
+               for content, _ in channel.sent)
 
     # A fresh offer can be installed for free and leaves ancient_parts.
     game2, channel2 = fresh("aeb2", "aeb2-actions")

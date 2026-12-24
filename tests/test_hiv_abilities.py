@@ -316,7 +316,7 @@ def test_symbiotes_teleport_a_smaller_ship_for_free(start_game, press):
     pos = destination.split("_")[4]
     press(channel, 1, destination)
     influence = reload(game).get_player(1)["influence_discs"]
-    teleport = next(cid for cid, label in buttons(channel).items() if label == "Teleport a interceptor")
+    teleport = next(cid for cid, label in buttons(channel).items() if label == "Teleport an interceptor")
     press(channel, 1, teleport)
     state = reload(game)
     assert "blue-int" in state.gamestate["board"][pos]["player_ships"]

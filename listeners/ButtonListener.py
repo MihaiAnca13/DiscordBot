@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+import json
 import config
 import discord
 from discord.ext import commands
@@ -355,8 +356,22 @@ class ButtonListener(commands.Cog):
             task_result = await DiscoveryTileButtons.usedDiscForAbility(game, player_helper, interaction, customID, player)
         elif customID.startswith("getFreeTech"):
             task_result = await DiscoveryTileButtons.getFreeTech(game, interaction, customID, player)
-        elif customID in ("saveDiscoveryPart", "finishSetupResources"):
+        elif customID == "finishSetupResources":
             await interaction.message.delete()
+            task_result = True
+        elif customID.startswith("saveDiscoveryPart"):
+            await interaction.message.delete()
+            part = customID.split("_", 1)[1] if "_" in customID else None
+            name = None
+            if part:
+                with open("data/parts.json", "r") as f:
+                    name = json.load(f).get(part, {}).get("name", part)
+            if name:
+                await interaction.channel.send(
+                    f"{player['player_name']} saved the {name} for a future Upgrade Action.")
+            else:
+                await interaction.channel.send(
+                    f"{player['player_name']} saved a copied ship part for a future Upgrade Action.")
             task_result = True
         elif customID.startswith("startResearch"):
             game.updateSaveFile()
