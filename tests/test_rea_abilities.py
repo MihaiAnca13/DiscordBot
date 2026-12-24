@@ -963,3 +963,108 @@ def test_reaver_non_research_payment_credits_two_money_for_three_science(make_ga
                                    "payAtRatio_science_3_money"))
     state = reload(game).get_player(1)
     assert (state["science"], state["money"]) == (0, 2)
+
+
+def test_stale_reaver_free_button_and_submenu_are_refused(make_game, run):
+    game = _move_game(make_game, ships=("blue-cru", "blue-cru", "blue-int"))
+    channel = FakeChannel("aeb1-actions")
+    state = reload(game)
+    run(MoveButtons.moveTo(state, state.get_player(1), FakeInteraction(channel),
+                           "moveTo_101_cruiser_102_1_q1_all", player_helper(state, "blue")))
+    assert "FCIDblue_reaverFreeMove_1" in buttons(channel)
+    # Starting the second move activation invalidates the earlier free-move offer.
+    state = reload(game)
+    run(MoveButtons.startMove(state, state.get_player(1), FakeInteraction(channel),
+                              "startMove_2", True))
+    state = reload(game)
+    assert "reaverFreeMoveContext" not in state.get_player(1)
+    stale = FakeInteraction(channel)
+    run(MoveButtons.reaverFreeMove(state, state.get_player(1), stale, player_helper(state, "blue"),
+                                   "reaverFreeMove_1"))
+    assert any("no longer available" in str(content) for content, _ in stale.followup.sent)
+    assert "reaverFreeMove" not in reload(game).get_player(1)
+
+    # A stale free-move menu cannot continue once the free move was spent.
+    spent = reload(game)
+    spent.get_player(1).pop("reaverFreeMove", None)
+    spent.update()
+    stale_menu = FakeInteraction(channel)
+    run(MoveButtons.moveFrom(spent, spent.get_player(1), stale_menu, "moveFrom_101_0_int"))
+    assert any("no longer available" in str(content) for content, _ in stale_menu.followup.sent)
+
+
+def test_reaver_free_move_cannot_be_pressed_twice_and_messages_name_it(make_game, run):
+    game = _move_game(make_game, ships=("blue-cru", "blue-int"))
+    channel = FakeChannel("aeb1-actions")
+    state = reload(game)
+    run(MoveButtons.moveTo(state, state.get_player(1), FakeInteraction(channel),
+                           "moveTo_101_cruiser_102_1_q0_all", player_helper(state, "blue")))
+    state = reload(game)
+    run(MoveButtons.reaverFreeMove(state, state.get_player(1), FakeInteraction(channel),
+                                   player_helper(state, "blue"), "reaverFreeMove_1"))
+    offer_messages = [str(content) for content, _ in channel.sent if content]
+    assert any("Reaver: moving 1 Interceptor for free" in content for content in offer_messages)
+    assert any("Reaver: free Interceptor move" in content for content in offer_messages)
+
+    state = reload(game)
+    again = FakeInteraction(channel)
+    run(MoveButtons.reaverFreeMove(state, state.get_player(1), again, player_helper(state, "blue"),
+                                   "reaverFreeMove_1"))
+    assert any("no longer available" in str(content) for content, _ in again.followup.sent)
+
+    state = reload(game)
+    run(MoveButtons.moveTo(state, state.get_player(1), FakeInteraction(channel),
+                           "moveTo_101_interceptor_102_0_q0_int", player_helper(state, "blue")))
+    result_messages = [str(content) for content, _ in channel.sent if content]
+    assert any("Reaver: moved 1 Interceptor for free" in content for content in result_messages)
+
+
+def test_passed_move_reaction_wording_says_reaction_and_no_extra_activation(make_game, run):
+    game = _move_game(make_game, ships=("blue-cru", "blue-int"), passed=True)
+    channel = FakeChannel("aeb1-actions")
+    run(MoveButtons.startMove(game, game.get_player(1), FakeInteraction(channel), "startMove", True))
+    assert any("Move reaction to move" in str(content) for content, _ in channel.sent if content)
+    state = reload(game)
+    run(MoveButtons.moveTo(state, state.get_player(1), FakeInteraction(channel),
+                           "moveTo_101_cruiser_102_1_q0_all", player_helper(state, "blue")))
+    content = channel.sent[-1][0]
+    assert "finish the action" in content
+    assert "additional ship" not in content
+
+
+def test_stealable_normalises_the_old_iot_exile_part_id():
+    assert Reavers.stealable(["iot_exile", "iotexile", "hul"]) == ["iotexile", "hul"]
+
+
+def test_malformed_build_spend_button_is_rejected_without_crashing(make_game, run):
+    game = make_game({"player_count": 1, "players": {"1": _rea(materials=10)},
+                      "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0,
+                                        "player_ships": []}}})
+    channel = FakeChannel()
+    run(BuildButtons.finishSpendForBuild(reload(game), reload(game).get_player(1),
+                                         FakeInteraction(channel), "finishSpendForBuild_none_101_0_0_0",
+                                         player_helper(game, "blue")))
+    assert any("no longer valid" in str(content) for content, _ in channel.sent)
+    assert reload(game).gamestate["board"]["101"]["player_ships"] == []
+
+
+def test_forged_or_stale_pirate_lord_part_buttons_are_refused_immediately(make_game, press, run):
+    game = _pirate_game(make_game)
+    channel = FakeChannel("aeb1-actions")
+    press(channel, 1, "FCIDblue_startUpgrade")
+    press(channel, 1, "FCIDblue_pirateLordUpgrade_2")
+
+    inter = press(channel, 1, "FCIDblue_selectOldPart_2_interceptor_ioc_pirate_0")
+    assert any("Pirate-Lord free upgrade is not available" in str(content)
+               for content, _ in inter.followup.sent)
+    assert not any("chooseUpgrade" in cid for cid in buttons(channel))
+
+    _pirate_dread_swap(press, channel, 2)
+    # After the swap, the old slot id (Ion Cannon on slot 1) is stale.
+    state = reload(game)
+    state.get_player(1)["pirateLordAvailable"] = True
+    state.update()
+    stale = FakeInteraction(channel)
+    run(UpgradeButtons.selectOldPart(state, state.get_player(1), stale,
+                                     "selectOldPart_2_dread_ioc_pirate_1", player_helper(state, "blue")))
+    assert any("ship slot has changed" in str(content) for content, _ in stale.followup.sent)

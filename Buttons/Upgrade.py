@@ -336,6 +336,16 @@ class UpgradeButtons:
         oldPart = customID.split("_")[3]
         discTileUpgrade = customID.split("_")[4]
         indexOfOldPart = customID.split("_")[5]
+        if discTileUpgrade == "pirate" and (
+                ship != "dread" or not FactionData.has(player, "pirate_lord")
+                or not player.get("pirateLordAvailable")):
+            await interaction.followup.send("That Pirate-Lord free upgrade is not available.", ephemeral=True)
+            return
+        if not 0 <= int(indexOfOldPart) < len(player[f"{ship}_parts"]) \
+                or player[f"{ship}_parts"][int(indexOfOldPart)] != oldPart:
+            await interaction.followup.send("That ship slot has changed. Please use the latest upgrade menu.",
+                                            ephemeral=True)
+            return
         if int(indexOfOldPart) in PlayerHelper.get_phase_module_slots(player, ship):
             await interaction.followup.send("The Phase Module is built in and cannot be replaced.", ephemeral=True)
             return
@@ -464,6 +474,10 @@ class UpgradeButtons:
                             and FactionData.has(player, "no_drive")
                             and UpgradeButtons.is_drive(oldPart)
                             and player[f"old_{ship}_parts"][index] == oldPart)
+        no_drive_restore = (newPart != "empty" and ship == "interceptor"
+                            and FactionData.has(player, "no_drive") and oldPart == "empty"
+                            and player[f"old_{ship}_parts"][index] == newPart
+                            and UpgradeButtons.is_drive(newPart))
         if isFreeRemoval and not no_drive_removal:
             newPart = player[f"old_{ship}_parts"][index]
             if newPart == oldPart:
@@ -486,7 +500,7 @@ class UpgradeButtons:
             await interaction.followup.send("Your ship is not valid! Please try a different part", ephemeral=True)
             return
         undo = copy.deepcopy({k: v for k, v in player_helper.stats.items() if k != "upgradeUndo"})
-        if not isFreeRemoval and newPart != oldPart:
+        if not isFreeRemoval and newPart != oldPart and not no_drive_restore:
             if discTileUpgrade == "pirate":
                 if not player.get("upgradeActionCharged"):
                     player_helper.spend_influence_on_action("upgrade")

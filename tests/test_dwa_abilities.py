@@ -309,6 +309,7 @@ def test_no_drive_interceptor_is_not_offered_for_a_solo_move(make_game, run):
     run(MoveButtons.startMove(game, player, FakeInteraction(channel), "startMove", True))
     run(MoveButtons.moveFrom(game, player, FakeInteraction(channel), "moveFrom_101_1"))
     assert not any("moveThisShip" in cid for cid in _all_offered_ids(channel))
+    assert any("No Drive" in str(content) for content, _ in channel.sent if content)
 
     normal = _move_game(make_game, ["blue-int"])
     assert MoveButtons.getMovableShipTypes(normal, normal.get_player(1), "101", "1", "all") == ["interceptor"]
@@ -857,7 +858,7 @@ def test_salvagers_waits_for_the_combat_phase_to_finish(make_game, run):
     channel = FakeChannel()
     run_inter = FakeInteraction(channel)
     run(DwarvesButtons.startSalvagers(game, game.get_player(1), run_inter))
-    assert any("Combat Phase is finished" in str(content) for content, _ in run_inter.followup.sent)
+    assert any("wait until the Combat Phase is finished" in str(content) for content, _ in run_inter.followup.sent)
     assert not any("_buildIn_" in cid for cid in _all_offered_ids(channel))
 
     state = reload(game)
@@ -977,3 +978,140 @@ def test_dwarf_non_research_payment_credits_both_resources_of_the_three_for_two_
                                    "payAtRatio_materials_3_money"))
     state = reload(game).get_player(1)
     assert (state["materials"], state["money"]) == (0, 2)
+
+
+def test_salvagers_is_not_blocked_by_a_declined_unowned_sector_offer(make_game, run):
+    game = make_game({
+        "player_count": 1,
+        "players": {"1": _dwarf(owned_tiles=["101"], salvagersSectors=["101"], passed=True)},
+        "board": {
+            "101": {"owner": "blue", "sector": 101, "disctile": 0, "player_ships": []},
+            "302": {"owner": 0, "sector": 302, "disctile": 0, "player_ships": ["blue-int"]},
+        },
+    })
+    channel = FakeChannel()
+    run(DwarvesButtons.startSalvagers(game, game.get_player(1), FakeInteraction(channel)))
+    assert "FCIDblue_buildIn_101_salvage" in _all_offered_ids(channel)
+
+
+def test_stale_salvage_build_in_is_refused_before_the_menu(make_game, run):
+    game = make_game({
+        "player_count": 1,
+        "players": {"1": _dwarf(materials=10, owned_tiles=["101"], salvagersSectors=[])},
+        "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0, "player_ships": []}},
+    })
+    channel = FakeChannel()
+    run(BuildButtons.buildIn(game, game.get_player(1), FakeInteraction(channel), "buildIn_101_salvage"))
+    assert any("can no longer use Salvagers" in str(content) for content, _ in channel.sent)
+    assert not any("_buildShip_" in cid for cid in _all_offered_ids(channel))
+
+
+def test_carrier_dread_pinned_first_cannot_leave_an_opponent_sector(make_game, run):
+    game = _move_game(make_game, ["blue-drd", "blue-int", "blue-int", "red-int"])
+    player = game.get_player(1)
+    assert MoveButtons.getMovableShipTypes(game, player, "101", "1", "all") == ["interceptor"]
+    channel = FakeChannel()
+    run(MoveButtons.moveTo(game, player, FakeInteraction(channel),
+                           "moveTo_101_dreadnought_102_1_q0_all", player_helper(game, "blue")))
+    inter = FakeInteraction(channel)
+    run(MoveButtons.moveTo(game, player, inter, "moveTo_101_dreadnought_102_1_q0_all",
+                           player_helper(game, "blue")))
+    assert any("first ship pinned" in str(content) for content, _ in inter.followup.sent)
+    assert "blue-drd" in reload(game).gamestate["board"]["101"]["player_ships"]
+
+
+def test_no_drive_restores_printed_drive_through_plain_nuclear_drive_for_free(make_game, run):
+    game = make_game({"player_count": 1, "players": {"1": _dwarf(upgradeActionActive=True)},
+                      "board": {"101": {"owner": "blue", "sector": 101, "disctile": 0,
+                                        "player_ships": ["blue-int"]}}})
+    channel = FakeChannel()
+    inter = FakeInteraction(channel)
+    run(UpgradeButtons.upgradeShip(game, game.get_player(1), inter,
+                                   "upgradeShip_2_interceptor_dummy", player_helper(game, "blue")))
+    run(UpgradeButtons.selectOldPart(game, game.get_player(1), inter,
+                                     "selectOldPart_2_interceptor_nud_dummy_2",
+                                     player_helper(game, "blue")))
+    run(UpgradeButtons.chooseUpgrade(
+        game, game.get_player(1), FakeInteraction(channel),
+        "chooseUpgrade_2_interceptor_nud_empty_2_dummy", player_helper(game, "blue")))
+    state = reload(game)
+    start_discs = state.get_player(1)["influence_discs"]
+    assert state.get_player(1)["interceptor_parts"][2] == "empty"
+
+    inter = FakeInteraction(channel)
+    run(UpgradeButtons.upgradeShip(state, state.get_player(1), inter,
+                                   "upgradeShip_2_interceptor_dummy", player_helper(state, "blue")))
+    run(UpgradeButtons.selectOldPart(state, state.get_player(1), inter,
+                                     "selectOldPart_2_interceptor_empty_dummy_2",
+                                     player_helper(state, "blue")))
+    result = run(UpgradeButtons.chooseUpgrade(
+        state, state.get_player(1), FakeInteraction(channel),
+        "chooseUpgrade_2_interceptor_empty_nud_2_dummy", player_helper(state, "blue")))
+    assert result is True
+    state = reload(game)
+    assert state.get_player(1)["interceptor_parts"] == ["ioc", "nus", "nud", "empty"]
+    assert state.get_player(1)["influence_discs"] == start_discs
+    assert state.get_player(1).get("upgrade_action_counters", 0) == 0
+
+
+def test_no_drive_rift_only_interceptor_roll_is_explained(make_game, run, quiet_combat):
+    game = _combat_game(make_game, ["blue-int", "red-cru"], ["rican", "nus", "empty", "empty"])
+    channel = FakeChannel("aeb1-actions")
+    run(Combat.rollDice(game, "rollDice_101_blue_1_deleteMsg", FakeInteraction(channel)))
+    assert any("Rift Weapons" in str(content) and "no dice are rolled" in str(content)
+               for content, _ in channel.sent if content)
+
+
+def test_pulsar_move_continuation_does_not_promise_another_ship(make_game, run):
+    game = _move_game(make_game, ["blue-drd", "blue-int"])
+    game.get_player(1)["pulsarMove"] = True
+    game.update()
+    channel = FakeChannel()
+    run(MoveButtons.sendMoveContinuation(game, game.get_player(1), FakeInteraction(channel), 8, 0, "101",
+                                         "dreadnought", "_all", "102", "102", reaver_offer=False))
+    content = channel.sent[-1][0]
+    assert "finish the action" in content and "additional ship" not in content
+
+
+def test_carrier_path_is_shortest_and_simple(make_game):
+    player = _dwarf(dread_parts=["elc", "ioc", "ioc", "empty", "nus", "hul", "hul", "nod"])
+    game = make_game({
+        "player_count": 1, "players": {"1": player},
+        "board": {
+            "101": {"owner": 0, "sector": 101, "disctile": 0, "player_ships": ["blue-drd"],
+                    "adjacent": ["102", "103"]},
+            "102": {"owner": 0, "sector": 102, "disctile": 0, "player_ships": [],
+                    "adjacent": ["101", "103"]},
+            "103": {"owner": 0, "sector": 103, "disctile": 0, "player_ships": [],
+                    "adjacent": ["101", "102"]},
+        },
+    })
+    assert MoveButtons.getMovePath(game, player, "101", "103", "dreadnought") == ["101", "103"]
+
+
+def test_no_drive_rift_note_is_not_added_when_the_interceptor_keeps_its_drive(make_game, run, quiet_combat):
+    game = _combat_game(make_game, ["blue-int", "red-cru"], ["rican", "nus", "nud", "empty"])
+    channel = FakeChannel("aeb1-actions")
+    run(Combat.rollDice(game, "rollDice_101_blue_2_deleteMsg", FakeInteraction(channel)))
+    assert not any("No Drive" in str(content) for content, _ in channel.sent if content)
+
+
+def test_non_research_owed_payment_settles_cost_without_overcredit(make_game, run):
+    game = make_game({"player_count": 1,
+                      "players": {"1": _dwarf(materials=6, money=0, paymentOwed={"money": 4})},
+                      "board": {}})
+    player = game.get_player(1)
+    channel = FakeChannel()
+    run(ResearchButtons.payAtRatio(game, player, PlayerHelper("1", player), FakeInteraction(channel),
+                                   "payAtRatio_materials_3_money_owed"))
+    state = reload(game).get_player(1)
+    assert (state["materials"], state["money"], state["paymentOwed"]) == (3, 0, {"money": 2})
+    run(ResearchButtons.payAtRatio(game, reload(game).get_player(1), player_helper(game, "blue"),
+                                   FakeInteraction(channel), "payAtRatio_materials_3_money_owed"))
+    state = reload(game).get_player(1)
+    assert (state["materials"], state["money"]) == (0, 0)
+    assert "paymentOwed" not in state
+    extra = FakeInteraction(channel)
+    run(ResearchButtons.payAtRatio(game, state, PlayerHelper("1", state), extra,
+                                   "payAtRatio_materials_3_money_owed"))
+    assert any("already complete" in str(content) for content, _ in extra.followup.sent)

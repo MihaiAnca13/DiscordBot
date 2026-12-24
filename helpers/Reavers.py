@@ -20,6 +20,7 @@ def stealable(parts):
     known = _part_names()
     out = []
     for part in parts:
+        part = "iotexile" if part == "iot_exile" else part
         if (part in known and part not in DISCOVERY_PART_IDS
                 and part not in ("empty", "lck", "shp") and part not in out):
             out.append(part)

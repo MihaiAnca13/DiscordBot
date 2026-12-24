@@ -89,7 +89,7 @@ def test_phase_technology_keeps_the_build_activation_it_did_not_spend(start_game
     press(channel, 1, "FCIDblue_phaseTechResume")
     assert "FCIDblue_buildIn_201" in buttons(channel)
     press(channel, 1, "FCIDblue_buildIn_201")
-    assert any("up to 1 units" in content for content, _kwargs in channel.sent if content)
+    assert any("up to 1 unit" in content for content, _kwargs in channel.sent if content)
 
 
 def test_phase_technology_is_not_offered_after_two_builds(start_game, press):

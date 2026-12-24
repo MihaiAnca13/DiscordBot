@@ -132,12 +132,17 @@ class BuildButtons:
     async def buildIn(game: GamestateHelper, player, interaction: discord.Interaction, buttonID: str):
         loc = buttonID.split("_")[1]
         suffix = BuildButtons.raidSuffix(buttonID)
+        if suffix == "_salvage" and (not FactionData.has(player, "salvagers_and_miners")
+                                     or loc not in salvagers_sectors(game, player)):
+            await interaction.channel.send("That sector can no longer use Salvagers and Miners.")
+            return
         view = View()
         view = BuildButtons.buildBuildButtonsView(interaction, "", 0, loc, view, player, game, suffix)
         await interaction.message.delete()
         buildApt = BuildButtons.buildLimit(player, suffix)
+        units = "unit" if buildApt == 1 else "units"
         await interaction.channel.send(f"{player['player_name']}, you have {player['materials']} materials to "
-                                       f"spend on up to {str(buildApt)} units in this system.", view=view)
+                                       f"spend on up to {str(buildApt)} {units} in this system.", view=view)
 
     @staticmethod
     async def buildShip(game: GamestateHelper, player, interaction: discord.Interaction, buttonID: str):
@@ -405,8 +410,11 @@ class BuildButtons:
     @staticmethod
     async def finishSpendForBuild(game: GamestateHelper, player, interaction: discord.Interaction,
                                   buttonID: str, player_helper: PlayerHelper):
-        build = buttonID.split("_")[1].replace("none", "").split(";")
+        build = [unit for unit in buttonID.split("_")[1].replace("none", "").split(";") if unit]
         loc = buttonID.split("_")[2]
+        if not build or any("-" not in unit for unit in build):
+            await interaction.channel.send("That build is no longer valid. Nothing was built.")
+            return
         material = int(buttonID.split("_")[3])
         science = int(buttonID.split("_")[4])
         money = int(buttonID.split("_")[5])
@@ -419,7 +427,8 @@ class BuildButtons:
         if player.get("buildSpendOpen") is False:
             await interaction.channel.send("That build spend was already finished. Nothing was built.")
             return
-        if salvage and loc not in salvagers_sectors(game, player):
+        if salvage and (not FactionData.has(player, "salvagers_and_miners")
+                        or loc not in salvagers_sectors(game, player)):
             await interaction.channel.send("That sector can no longer use Salvagers and Miners. Nothing was built.")
             return
         if BuildButtons.buildLimit(player_helper.stats, suffix) < len(build):

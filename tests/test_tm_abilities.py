@@ -51,7 +51,7 @@ def test_the_build_menu_offers_one_activation(start_game, press):
     press(channel, 1, "FCIDblue_startBuild")
     press(channel, 1, "FCIDblue_buildIn_201")
 
-    assert any("up to 1 units" in content for content, _ in channel.sent)
+    assert any("up to 1 unit" in content for content, _ in channel.sent)
 
 
 # --- Limited Manufacturing: the Influence action ------------------------------

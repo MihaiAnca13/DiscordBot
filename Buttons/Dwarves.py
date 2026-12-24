@@ -14,8 +14,9 @@ class DwarvesButtons:
             return
         if not combat_phase_over(game):
             await interaction.followup.send(
-                "Salvagers and Miners: wait until the Combat Phase is finished (resolve battles, influence,"
-                " Steal and Discovery choices first).", ephemeral=True)
+                "Salvagers and Miners: wait until the Combat Phase is finished (resolve battles, combat"
+                " influence/Steal/Discovery/reputation answers and press Ready for Upkeep when prompted).",
+                ephemeral=True)
             return
         sectors = salvagers_sectors(game, player)
         if not sectors:

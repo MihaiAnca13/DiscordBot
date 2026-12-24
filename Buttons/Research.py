@@ -554,8 +554,13 @@ class ResearchButtons:
         trade_value = (int(parts[2]) if len(parts) > 2 and parts[2].isdigit()
                        else FactionData.trade_value(player, resource_type))
         context = parts[3] if len(parts) > 3 else "money"
-        research = context == "research"
+        flow = parts[4] if len(parts) > 4 else None
+        research = context == "research" or (flow is None and "researchOwed" in player and len(parts) == 3)
         target = "science" if research else context
+        if target not in ("materials", "money", "science"):
+            target = "money"
+        owed_map = player_helper.stats.get("paymentOwed", {})
+        owed_now = int(owed_map.get(target, 0))
         if research:
             if "researchOwed" not in player:
                 await interaction.followup.send("That research payment is no longer available.", ephemeral=True)
@@ -563,6 +568,9 @@ class ResearchButtons:
             if int(player["researchOwed"]) <= 0:
                 await interaction.followup.send("That research cost is already fully paid.", ephemeral=True)
                 return
+        elif flow == "owed" and owed_now <= 0:
+            await interaction.followup.send("That payment is already complete.", ephemeral=True)
+            return
         if trade_value > player[resource_type]:
             await interaction.channel.send(f"{player['player_name']} does not have enough {resource_type} to trade.")
             return
@@ -575,9 +583,21 @@ class ResearchButtons:
             if gain > paid:
                 player_helper.stats["science"] += gain - paid
             bookkeeping = None
+        elif flow == "owed" or (flow is None and owed_now > 0):
+            paid = min(owed_now, gain)
+            owed = owed_now - paid
+            if owed > 0:
+                owed_map[target] = owed
+            else:
+                owed_map.pop(target, None)
+            if owed_map:
+                player_helper.stats["paymentOwed"] = owed_map
+            else:
+                player_helper.stats.pop("paymentOwed", None)
+            bookkeeping = (player_helper.adjust_resource(target, gain - paid) if gain > paid else None)
         else:
-            if target not in ("materials", "money", "science"):
-                target = "money"
+            owed = 0
+            paid = gain
             bookkeeping = player_helper.adjust_resource(target, gain)
         game.update_player(player_helper)
         await interaction.channel.send(msg)
@@ -588,6 +608,12 @@ class ResearchButtons:
             await interaction.channel.send(
                 "Research cost paid in full." if owed == 0
                 else f"Research payment recorded: {paid} Science paid; {owed} Science still owed.")
+        elif flow == "owed" or owed_now > 0:
+            await interaction.channel.send(
+                f"Payment complete for {target}." if owed == 0
+                else f"Payment recorded for {target}: {paid} paid; {owed} {target} still owed.")
+            if bookkeeping:
+                await interaction.channel.send(bookkeeping)
         elif bookkeeping:
             await interaction.channel.send(bookkeeping)
 

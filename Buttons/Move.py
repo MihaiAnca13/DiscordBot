@@ -100,6 +100,15 @@ class MoveButtons:
                 and GamestateHelper.getShipShortName(shipType) == "drd")
 
     @staticmethod
+    def carrier_pinned(game: GamestateHelper, player, origin: str, shipType: str):
+        """A Dwarves Carrier is the first ship pinned outside its starting sector, ending its move."""
+        if not MoveButtons.is_carrier_dread(player, shipType):
+            return False
+        if game.get_system_coord(player["home_planet"]) == origin:
+            return False
+        return MoveButtons.hasOpponentShips(game, player, origin)
+
+    @staticmethod
     def getShipDestinations(game: GamestateHelper, player, origin: str, shipType: str):
         """Tiles this ship type may move to from origin; Mobile Monasteries' Starbases stay on sectors they control."""
         ship = PlayerShip(player, shipType)
@@ -116,21 +125,92 @@ class MoveButtons:
 
     @staticmethod
     def getMovePath(game: GamestateHelper, player, origin: str, destination: str, shipType: str):
+        """Shortest simple route for a carrier along the legal movement graph."""
         board = game.gamestate["board"]
+        if origin == destination:
+            return [origin]
         if (origin not in board or destination not in board
                 or ("orientation" not in board[origin] and "adjacent" not in board[origin])):
             return [origin, destination]
+        configs = Properties()
+        if game.gamestate.get("5playerhyperlane"):
+            if game.gamestate.get("player_count") == 5:
+                with open("data/tileAdjacencies_5p.properties", "rb") as f:
+                    configs.load(f)
+            elif game.gamestate.get("player_count") == 4:
+                with open("data/tileAdjacencies_4p.properties", "rb") as f:
+                    configs.load(f)
+            else:
+                with open("data/tileAdjacencies.properties", "rb") as f:
+                    configs.load(f)
+        else:
+            with open("data/tileAdjacencies.properties", "rb") as f:
+                configs.load(f)
+        player_helper = PlayerHelper(game.get_player_from_color(player["color"]), player)
+        wormHoleGen = "wog" in player_helper.getTechs()
+        if "shrine_in_storage" in player:
+            if all(player_helper.stats["shrine_in_storage"][n] == 0 for n in [0, 1, 2]):
+                wormHoleGen = True
         ship = PlayerShip(player, shipType)
-        paths = {}
-        MoveButtons.getTilesInRange(
-            game, player, origin, ship.getRange(), ship.getJumpDrive(),
-            stop_on_opponents=MoveButtons.is_carrier_dread(player, shipType), paths=paths)
-        path = paths.get(destination)
-        return path if path and path[0] == origin and path[-1] == destination else [origin, destination]
+        stop_on_opponents = MoveButtons.is_carrier_dread(player, shipType)
+
+        def neighbors(pos, jump_available):
+            candidates = board[pos].get("adjacent") or configs.get(pos)[0].split(",")
+            for adjTile in candidates:
+                if ("nebula_internal" in board.get(adjTile, {})
+                        and adjTile not in board[pos].get("nebula_internal", [])):
+                    parent = adjTile
+                    subsectors = [parent, *board[parent].get("nebula_internal", [])]
+                    border_subsector = next((subsector for subsector in subsectors
+                                             if pos in board[subsector].get("adjacent", [])), None)
+                    if border_subsector is not None:
+                        adjTile = border_subsector
+                    else:
+                        edge_source = board[pos].get("nebula_parent", pos)
+                        edge = configs.get(edge_source)[0].split(",").index(adjTile)
+                        adjTile = game.nebula_subsector_for_edge(adjTile, (edge + 3) % 6)
+                if adjTile in board and InfluenceButtons.areTwoTilesAdjacent(game, pos, adjTile,
+                                                                             configs, wormHoleGen):
+                    yield adjTile, jump_available
+                elif jump_available and "wormholes" in board.get(adjTile, []):
+                    yield adjTile, False
+            if board[pos].get("warp", 0) == 1:
+                for tile in board:
+                    if board[tile].get("warp", 0) == 1:
+                        yield tile, jump_available
+
+        def traversable(pos):
+            ships = board[pos]["player_ships"][:]
+            ships.append(f"{player['color']}-cruiser")
+            return ExploreButtons.doesPlayerHaveUnpinnedShips(player, ships, game, pos)
+
+        queue = [(origin, (origin,), ship.getJumpDrive() == 1)]
+        seen = {(origin, ship.getJumpDrive() == 1)}
+        while queue:
+            pos, path, jump_available = queue.pop(0)
+            if len(path) - 1 >= ship.getRange():
+                continue
+            for adj, next_jump in neighbors(pos, jump_available):
+                if adj in path:
+                    continue
+                next_path = path + (adj,)
+                if adj == destination:
+                    return list(next_path)
+                if (adj, next_jump) in seen or "player_ships" not in board.get(adj, {}):
+                    continue
+                if not traversable(adj):
+                    continue
+                if stop_on_opponents and adj != origin and MoveButtons.hasOpponentShips(game, player, adj):
+                    continue
+                seen.add((adj, next_jump))
+                queue.append((adj, next_path, next_jump))
+        return [origin, destination]
 
     @staticmethod
     def getMovableShipsOfType(game: GamestateHelper, player, origin: str, shipType: str, moveCount=None):
         short = game.getShipShortName(shipType)
+        if MoveButtons.carrier_pinned(game, player, origin, shipType):
+            return 0
         shipName = f"{player['color']}-{short}"
         ships = game.gamestate["board"][origin].get("player_ships", [])[:]
         movable = 0
@@ -318,6 +398,8 @@ class MoveButtons:
         ship_filter = "all"
         if "_" in buttonID:
             moveCount = buttonID.split("_")[1]
+        if not nested and str(moveCount) != "0" and player.pop("reaverFreeMoveContext", None) is not None:
+            game.update()
         # 8 is the free-move sentinel a discovery tile starts; it spends no activation.
         if buttonID == "startMove":
             reset = player.pop("infinitePossibilitiesUsed", None) is not None
@@ -382,9 +464,12 @@ class MoveButtons:
                              custom_id=f"FCID{player['color']}_restartTurn"))
         if button:
             if moveCount == 1 and not nested:
-                await interaction.channel.send(f"{player['player_name']} is using their turn to move")
+                move_kind = "Move reaction" if player.get("passed") else "turn"
+                await interaction.channel.send(f"{player['player_name']} is using their {move_kind} to move")
             await interaction.message.delete()
         message = f"{player['player_name']} Select the tile you would like to move from"
+        if player.get("reaverFreeMove") is not None and str(moveCount) == "0":
+            message = f"{player['player_name']}, Reaver: free Interceptor move — select the tile you would like to move from"
         if not tiles:
             message = (f"{player['player_name']}, you have no "
                        f"{'Interceptor' if ship_filter == 'int' else 'ship'} that can move.")
@@ -422,6 +507,10 @@ class MoveButtons:
         nested = "herRegroup" in buttonID
         phase = buttonID.rsplit("_", 1)[1] if nested else ""
         ship_filter = "all" if nested else (buttonID.split("_")[3] if len(buttonID.split("_")) > 3 else "all")
+        if (str(moveCount) == "0" and player.get("reaverFreeMove") is None
+                and not (FactionData.has(player, "harvester") and ship_filter == "sb")):
+            await interaction.followup.send("That free move is no longer available.", ephemeral=True)
+            return
         view = MoveButtons.buildShipTypeView(game, player, originT, moveCount, ship_filter, nested, phase)
         if nested:
             MoveButtons.addRegroupBackButton(view, player, phase)
@@ -429,17 +518,31 @@ class MoveButtons:
                              custom_id=f"FCID{player['color']}_restartTurn"))
         label = game.get_tile_label(originT)
         content = f"{player['player_name']}, select the ship you would like to move from {label}"
-        if (one_move_per_ship(player) and not nested
-                and 1 <= int(moveCount) <= FactionData.action_apt(player, "move")
-                and not MoveButtons.getMovableShipTypes(game, player, originT, moveCount, ship_filter)):
-            content = (f"{player['player_name']}, no ship can move from {label}. {one_move_per_ship_label(player)}: each Move "
-                       f"activation must use a different ship, and the ships there already moved this action.")
+        movable_types = MoveButtons.getMovableShipTypes(game, player, originT, moveCount, ship_filter)
+        if str(moveCount) == "0" and player.get("reaverFreeMove") is not None:
+            content = (f"{player['player_name']}, Reaver: free Interceptor move — "
+                       f"select the ship you would like to move from {label}")
+        if not movable_types:
+            ships = game.gamestate["board"].get(originT, {}).get("player_ships", [])
+            if (FactionData.has(player, "no_drive")
+                    and any(ship == f"{player['color']}-int" for ship in ships)
+                    and PlayerShip(player, "interceptor").getRange() <= 0):
+                content = (f"{player['player_name']}, no ship can move from {label}."
+                           " No Drive: Interceptors have no Drive and can only move with a Carrier.")
+            elif (any(ship == f"{player['color']}-drd" for ship in ships)
+                    and MoveButtons.carrier_pinned(game, player, originT, "dreadnought")):
+                content = (f"{player['player_name']}, no ship can move from {label}."
+                           " Carrier: the Dreadnought is the first ship pinned in that sector.")
+            elif (one_move_per_ship(player) and not nested
+                    and 1 <= int(moveCount) <= FactionData.action_apt(player, "move")):
+                content = (f"{player['player_name']}, no ship can move from {label}. {one_move_per_ship_label(player)}: each Move "
+                           f"activation must use a different ship, and the ships there already moved this action.")
         await interaction.message.delete()
         await interaction.channel.send(content, view=view)
 
     @staticmethod
     def getTilesInRange(game: GamestateHelper, player, origin: str, shipRange: int, jumpDrivePresent: int,
-                        stop_on_opponents: bool = False, paths: dict = None):
+                        stop_on_opponents: bool = False):
         configs = Properties()
         if game.gamestate.get("5playerhyperlane"):
             if game.gamestate.get("player_count") == 5:
@@ -465,7 +568,7 @@ class MoveButtons:
         if jumpDrivePresent == 1:
             jumpDrive = True
 
-        def recursive_search(pos, distance, visited, jumpDriveAvailable, route=()):
+        def recursive_search(pos, distance, visited, jumpDriveAvailable):
             if distance > shipRange:
                 return
             if pos not in tile_map:
@@ -473,9 +576,6 @@ class MoveButtons:
             if "player_ships" not in tile_map[pos]:
                 return
             visited.add(pos)
-            if paths is not None and pos not in paths:
-                paths[pos] = list(route) + [pos]
-            route = tuple(route) + (pos,)
             player_ships = tile_map[pos]["player_ships"][:]
             player_ships.append(f"{player['color']}-cruiser")  # adding phantom ship so I can reuse a method
             if not ExploreButtons.doesPlayerHaveUnpinnedShips(player, player_ships, game, pos):
@@ -499,13 +599,13 @@ class MoveButtons:
                         adjTile = game.nebula_subsector_for_edge(adjTile, (edge + 3) % 6)
                 if adjTile in tile_map and InfluenceButtons.areTwoTilesAdjacent(game, pos, adjTile,
                                                                                 configs, wormHoleGen):
-                    recursive_search(adjTile, distance + 1, visited, jumpDriveAvailable, route)
+                    recursive_search(adjTile, distance + 1, visited, jumpDriveAvailable)
                 elif jumpDriveAvailable and "wormholes" in tile_map.get(adjTile, []):
-                    recursive_search(adjTile, distance + 1, visited, False, route)
+                    recursive_search(adjTile, distance + 1, visited, False)
             if tile_map[pos].get("warp", 0) == 1:
                 for tile in tile_map:
                     if tile_map[tile].get("warp", 0) == 1:
-                        recursive_search(tile, distance + 1, visited, jumpDriveAvailable, route)
+                        recursive_search(tile, distance + 1, visited, jumpDriveAvailable)
 
         visited_tiles = set()
         recursive_search(origin, 0, visited_tiles, jumpDrive)
@@ -523,6 +623,10 @@ class MoveButtons:
         nested = "herRegroup" in buttonID
         phase = buttonID.rsplit("_", 1)[1] if nested else ""
         ship_filter = "all" if nested else (buttonID.split("_")[4] if len(buttonID.split("_")) > 4 else "all")
+        if (str(moveCount) == "0" and player.get("reaverFreeMove") is None
+                and not (FactionData.has(player, "harvester") and ship_filter == "sb")):
+            await interaction.followup.send("That free move is no longer available.", ephemeral=True)
+            return
         suffix = f"_herRegroup_{phase}" if nested else f"_{ship_filter}"
         ship = PlayerShip(player, shipType)
         shipRange = ship.getRange()
@@ -566,7 +670,9 @@ class MoveButtons:
                              custom_id=f"FCID{player['color']}_restartTurn"))
 
         await interaction.message.delete()
-        await interaction.channel.send(f"{player['player_name']}, select the tile you would like to move "
+        prefix = ("Reaver free Interceptor move: " if str(moveCount) == "0"
+                  and player.get("reaverFreeMove") is not None else "")
+        await interaction.channel.send(f"{player['player_name']}, {prefix}select the tile you would like to move "
                                        f"a {Hive.ship_label(player, shipType)} from {game.get_tile_label(originT)} to.", view=view)
         for page in extra_pages:
             page_view = View()
@@ -624,6 +730,11 @@ class MoveButtons:
                 await interaction.followup.send("That ship has no Drive and cannot move on its own.",
                                                 ephemeral=True)
                 return
+            if MoveButtons.carrier_pinned(game, player, originT, shipType):
+                await interaction.followup.send(
+                    "Carrier: the Dreadnought is the first ship pinned in that sector and cannot move out.",
+                    ephemeral=True)
+                return
             count = int(moveCount) if not nested else None
             if MoveButtons.getMovableShipsOfType(game, player, originT, shipType, count) < 1:
                 await interaction.followup.send(
@@ -662,9 +773,12 @@ class MoveButtons:
         game.fixshipsOrder(destination)
         drawing = DrawHelper(game.gamestate)
         shown = Hive.ship_label(player, shipType).capitalize()
-        what = (f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
-                if moveCount == 0 and FactionData.has(player, "symbiotes")
-                else f"Moved a {Hive.ship_label(player, shipType)}")
+        if moveCount == 0 and reaver_free:
+            what = "Reaver: moved 1 Interceptor for free"
+        elif moveCount == 0 and FactionData.has(player, "symbiotes"):
+            what = f"Symbiote teleport: moved {'an' if shown[0] in 'AEIOU' else 'a'} {shown}"
+        else:
+            what = f"Moved a {Hive.ship_label(player, shipType)}"
         if moveCount == 2 and shipType == "starbase" and FactionData.starbase_react_bonus(player) \
                 and buttonID.endswith("_sb"):
             what += " (Mobile Monasteries bonus)"
@@ -929,7 +1043,10 @@ class MoveButtons:
         player.pop("carrierOffer", None)
         game.update_player(player_helper)
         if interaction.message is not None:
-            await interaction.message.delete()
+            try:
+                await interaction.message.delete()
+            except discord.NotFound:
+                pass
         await MoveButtons.sendMoveContinuation(game, player, interaction, offer["moveCount"],
                                                offer["queue_remaining"], offer["origin"], offer["shipType"],
                                                offer["queue_suffix"], offer["destination_label"], offer["destination"])
@@ -988,7 +1105,8 @@ class MoveButtons:
         if player.get("actionFinished"):
             await interaction.followup.send("That action has already finished.", ephemeral=True)
             return
-        if (player.get("moveActionActive") is False or player.get("passed") or player.get("pulsarMove")):
+        if (player.get("moveActionActive") is False or player.get("passed") or player.get("pulsarMove")
+                or player.get("reaverFreeMove") is not None):
             await interaction.followup.send("That free Interceptor move is no longer available.", ephemeral=True)
             return
         parts = buttonID.split("_")
@@ -1006,6 +1124,8 @@ class MoveButtons:
         game.update_player(player_helper)
         if interaction.message is not None:
             await interaction.message.delete()
+        await interaction.channel.send(
+            f"{player['player_name']}, Reaver: moving 1 Interceptor for free (no Move activation spent).")
         await MoveButtons.startMove(game, player, interaction, "startMove_0_int", False)
 
     @staticmethod
@@ -1078,6 +1198,7 @@ class MoveButtons:
                                  style=discord.ButtonStyle.green,
                                  custom_id=(f"FCID{player['color']}_moveQueueContinue_{origin}_{shipType}"
                                             f"_{destination}_{moveCount + 1}_{queue_remaining}{suffix}")))
+        had_context = player.pop("reaverFreeMoveContext", None) is not None
         if (reaver_offer and FactionData.has(player, "reaver") and not player.get("passed")
                 and not player.get("pulsarMove")
                 and 1 <= moveCount <= FactionData.action_apt(player, "move")
@@ -1092,11 +1213,20 @@ class MoveButtons:
             game.update()
             view.add_item(Button(label="Reaver: Move 1 Interceptor (free)", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_reaverFreeMove_{moveCount}"))
+        elif had_context:
+            game.update()
         view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_restartTurn"))
-        moves_left = max(0, FactionData.action_apt(player, "move") - moveCount)
-        await interaction.channel.send(f"{interaction.user.mention} you may move an additional ship"
-                                       f" if you still have move activations ({moves_left} left),"
-                                       " or end your action.", view=view)
+        can_move_more = any("_startMove_" in (child.custom_id or "")
+                            or "_moveQueueContinue_" in (child.custom_id or "")
+                            for child in view.children)
+        if can_move_more:
+            moves_left = max(0, FactionData.action_apt(player, "move") - moveCount)
+            message = (f"{interaction.user.mention} you may move an additional ship"
+                       f" if you still have move activations ({moves_left} left),"
+                       " or end your action.")
+        else:
+            message = f"{interaction.user.mention} finish the action or restart the turn."
+        await interaction.channel.send(message, view=view)

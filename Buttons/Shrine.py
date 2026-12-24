@@ -102,7 +102,11 @@ class ShrineButtons:
         player_helper.stats["shrine_in_storage"][count] = 0
         game.addShrine(tile, planetType)
         oldResource = player[resourceType]
-        output = player_helper.adjust_resource(resourceType, -min(shrineCost, player[resourceType]))
+        paid = min(shrineCost, oldResource)
+        output = player_helper.adjust_resource(resourceType, -paid)
+        if shrineCost > paid:
+            owed = player_helper.stats.setdefault("paymentOwed", {})
+            owed[resourceType] = owed.get(resourceType, 0) + shrineCost - paid
         game.update_player(player_helper)
         await interaction.channel.send(f"{player['player_name']} placed a {resourceType} shrine"
                                        f" in tile {tile} on a {planetType} planet {output}")
@@ -116,7 +120,7 @@ class ShrineButtons:
                     view.add_item(Button(label=f"Pay {ratio} {resource_type.capitalize()}",
                                          style=button_style,
                                          custom_id=(f"FCID{player['color']}_payAtRatio_{resource_type}"
-                                                    f"_{ratio}_{resourceType}")))
+                                                    f"_{ratio}_{resourceType}_owed")))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label=f"Get 1 {resourceType}", style=discord.ButtonStyle.red, emoji=emojiC,

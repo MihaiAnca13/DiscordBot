@@ -694,7 +694,7 @@ class DrawHelper:
         if action == "move" and FactionData.has(player, "carrier"):
             return "+CARRIER"
         if action == "upgrade" and FactionData.has(player, "pirate_lord"):
-            return "+1 DREAD"
+            return "+1: DREAD"
         if action == "move" and FactionData.has(player, "reaver"):
             return "+REAVER"
         return None
@@ -1169,6 +1169,9 @@ class DrawHelper:
         mind = FactionData.has(player, "mind")
         crop = (1450, 948, 3920, 2130) if mind else (1340, 980, 4020, 2130)
         tray = tray.convert("RGBA").crop(crop)
+        if not mind:
+            # Left of the tray labels the boards can carry trade text or an illustration; keep only the tab icon.
+            tray.paste((0, 0, 0, 255), (0, 1082 - crop[1], 1426 - crop[0], tray.height))
         tray = tray.resize((int(tray.width * scale), int(tray.height * scale)))
         origin = (x0 + 30 - int(136 * scale), 20 - int(30 * scale))
         if mind:

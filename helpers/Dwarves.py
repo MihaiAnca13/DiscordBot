@@ -2,17 +2,18 @@
 
 
 def combat_phase_over(game):
-    """The Combat Phase is finished and its remaining answers are resolved."""
+    """The Combat Phase is finished and its mandatory answers are resolved."""
     from helpers.CombatHelper import Combat
-    if not game.is_everyone_passed():
-        return False
-    if (Combat.findTilesInConflict(game) or Combat.findTilesInContention(game)
-            or Combat.findUnownedTilesToTakeOver(game)):
+    if not game.is_everyone_passed() or Combat.findTilesInConflict(game):
         return False
     if game.gamestate.get("influenceOffers") or game.gamestate.get("stealOffers"):
         return False
-    if (game.gamestate.get("pendingDiscoveryResolutions") or game.gamestate.get("peopleToCheckWith")
+    if (game.gamestate.get("pendingDiscoveryResolutions")
+            or game.gamestate.get("pendingDiscChoices")
+            or game.gamestate.get("peopleToCheckWith")
             or Combat.pendingDiscoveryClaims(game)):
+        return False
+    if any(not offer.get("answered") for offer in game.gamestate.get("reputationOffers", {}).values()):
         return False
     return True
 

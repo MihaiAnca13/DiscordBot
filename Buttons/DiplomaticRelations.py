@@ -65,6 +65,8 @@ class DiplomaticRelationsButtons:
         paid = min(player["money"], cost)
         await interaction.channel.send(player_helper.adjust_money(-paid))
         if paid < cost:
+            owed = player_helper.stats.setdefault("paymentOwed", {})
+            owed["money"] = owed.get("money", 0) + cost - paid
             view = View()
             val = paid
             for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
@@ -75,7 +77,7 @@ class DiplomaticRelationsButtons:
                     view.add_item(Button(label=f"Pay {ratio} {resource_type.capitalize()}",
                                          style=button_style,
                                          custom_id=(f"FCID{player['color']}_payAtRatio_{resource_type}"
-                                                    f"_{ratio}_money")))
+                                                    f"_{ratio}_money_owed")))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label="Get 1 Money", style=discord.ButtonStyle.red, emoji=emojiC,

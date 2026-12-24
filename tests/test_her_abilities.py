@@ -103,7 +103,7 @@ def test_raid_build_before_the_move_spends_one_disc_and_returns_to_move(start_ga
     assert not [cid for cid in chooser if "herRegroupMove" in cid]
 
     press(channel, 1, "FCIDblue_buildIn_201_herRaid_1")
-    assert any("up to 1 units" in content for content, _kwargs in channel.sent)
+    assert any("up to 1 unit" in content for content, _kwargs in channel.sent)
 
     finish_raid_build(press, channel)
     state = reload(game)

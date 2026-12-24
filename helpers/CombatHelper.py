@@ -1740,6 +1740,11 @@ class Combat:
                         msg += (f"\nSpine Cannon augment: the {gun} adds +{spine_bonus} Damage"
                                 " to its dice (die damage + augment).")
 
+                no_drive_rift = (FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "no_drive")
+                                 and shipModel.ship_type == "interceptor" and shipModel.getRange() <= 0
+                                 and any(part in ("rican", "ricon") for part in shipModel.ship_parts))
+                if no_drive_rift:
+                    msg += "\nNo Drive: this Interceptor may not fire Rift Weapons."
                 if len(dice) > 0:
                     # await interaction.channel.send(msg,file=drawing.append_images(dieFiles))
                     await Combat.sendCombatReports(interaction.channel, [msg + msg2])
@@ -1928,6 +1933,10 @@ class Combat:
                         await Combat.applyRiftBackfire(game, colorOrAI, interaction, pos, goblin_blanks,
                                                        deferEnd=True, ship_type=rollerType)
                         deferredEnd = True
+                elif no_drive_rift:
+                    await interaction.channel.send(
+                        f"{name}'s {Combat.shipLabel(game, colorOrAI, rollerType)} has only Rift Weapons,"
+                        " which it may not fire without a Drive; no dice are rolled.")
 
         if (deferredEnd and not is_wolf
                 and (speed != 1000 or oldLength != len(Combat.findPlayersInTile(game, pos)))):
