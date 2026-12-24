@@ -68,7 +68,7 @@ class MoveButtons:
         if nested or symbiote:
             return None
         if moveCount == 0:
-            if FactionData.has(player, "harvester"):
+            if FactionData.has(player, "harvester") or player.get("reaverFreeMove") is not None:
                 return None
             return "That free move is no longer available."
         if moveCount == 8:
@@ -88,10 +88,24 @@ class MoveButtons:
         return None
 
     @staticmethod
+    def hasOpponentShips(game: GamestateHelper, player, pos: str):
+        return any(ship.split("-")[0] != player["color"]
+                   and "orb" not in ship and "mon" not in ship
+                   and not game.areAllied(player["color"], ship.split("-")[0])
+                   for ship in game.gamestate["board"].get(pos, {}).get("player_ships", []))
+
+    @staticmethod
+    def is_carrier_dread(player, shipType: str):
+        return (FactionData.has(player, "carrier")
+                and GamestateHelper.getShipShortName(shipType) == "drd")
+
+    @staticmethod
     def getShipDestinations(game: GamestateHelper, player, origin: str, shipType: str):
         """Tiles this ship type may move to from origin; Mobile Monasteries' Starbases stay on sectors they control."""
         ship = PlayerShip(player, shipType)
-        tiles = MoveButtons.getTilesInRange(game, player, origin, ship.getRange(), ship.getJumpDrive())
+        tiles = MoveButtons.getTilesInRange(
+            game, player, origin, ship.getRange(), ship.getJumpDrive(),
+            stop_on_opponents=MoveButtons.is_carrier_dread(player, shipType))
         tiles.discard(origin)
         if shipType != "starbase" or not FactionData.has(player, "mobile_monasteries"):
             return tiles
@@ -99,6 +113,20 @@ class MoveButtons:
         if board[origin].get("owner") != player["color"]:
             return set()
         return {tile for tile in tiles if board[tile].get("owner") == player["color"]}
+
+    @staticmethod
+    def getMovePath(game: GamestateHelper, player, origin: str, destination: str, shipType: str):
+        board = game.gamestate["board"]
+        if (origin not in board or destination not in board
+                or ("orientation" not in board[origin] and "adjacent" not in board[origin])):
+            return [origin, destination]
+        ship = PlayerShip(player, shipType)
+        paths = {}
+        MoveButtons.getTilesInRange(
+            game, player, origin, ship.getRange(), ship.getJumpDrive(),
+            stop_on_opponents=MoveButtons.is_carrier_dread(player, shipType), paths=paths)
+        path = paths.get(destination)
+        return path if path and path[0] == origin and path[-1] == destination else [origin, destination]
 
     @staticmethod
     def getMovableShipsOfType(game: GamestateHelper, player, origin: str, shipType: str, moveCount=None):
@@ -410,7 +438,8 @@ class MoveButtons:
         await interaction.channel.send(content, view=view)
 
     @staticmethod
-    def getTilesInRange(game: GamestateHelper, player, origin: str, shipRange: int, jumpDrivePresent: int):
+    def getTilesInRange(game: GamestateHelper, player, origin: str, shipRange: int, jumpDrivePresent: int,
+                        stop_on_opponents: bool = False, paths: dict = None):
         configs = Properties()
         if game.gamestate.get("5playerhyperlane"):
             if game.gamestate.get("player_count") == 5:
@@ -436,7 +465,7 @@ class MoveButtons:
         if jumpDrivePresent == 1:
             jumpDrive = True
 
-        def recursive_search(pos, distance, visited, jumpDriveAvailable):
+        def recursive_search(pos, distance, visited, jumpDriveAvailable, route=()):
             if distance > shipRange:
                 return
             if pos not in tile_map:
@@ -444,9 +473,14 @@ class MoveButtons:
             if "player_ships" not in tile_map[pos]:
                 return
             visited.add(pos)
+            if paths is not None and pos not in paths:
+                paths[pos] = list(route) + [pos]
+            route = tuple(route) + (pos,)
             player_ships = tile_map[pos]["player_ships"][:]
             player_ships.append(f"{player['color']}-cruiser")  # adding phantom ship so I can reuse a method
             if not ExploreButtons.doesPlayerHaveUnpinnedShips(player, player_ships, game, pos):
+                return
+            if stop_on_opponents and pos != origin and MoveButtons.hasOpponentShips(game, player, pos):
                 return
 
             candidates = tile_map[pos].get("adjacent") or configs.get(pos)[0].split(",")
@@ -465,13 +499,13 @@ class MoveButtons:
                         adjTile = game.nebula_subsector_for_edge(adjTile, (edge + 3) % 6)
                 if adjTile in tile_map and InfluenceButtons.areTwoTilesAdjacent(game, pos, adjTile,
                                                                                 configs, wormHoleGen):
-                    recursive_search(adjTile, distance + 1, visited, jumpDriveAvailable)
+                    recursive_search(adjTile, distance + 1, visited, jumpDriveAvailable, route)
                 elif jumpDriveAvailable and "wormholes" in tile_map.get(adjTile, []):
-                    recursive_search(adjTile, distance + 1, visited, False)
+                    recursive_search(adjTile, distance + 1, visited, False, route)
             if tile_map[pos].get("warp", 0) == 1:
                 for tile in tile_map:
                     if tile_map[tile].get("warp", 0) == 1:
-                        recursive_search(tile, distance + 1, visited, jumpDriveAvailable)
+                        recursive_search(tile, distance + 1, visited, jumpDriveAvailable, route)
 
         visited_tiles = set()
         recursive_search(origin, 0, visited_tiles, jumpDrive)
@@ -558,7 +592,8 @@ class MoveButtons:
         player_color = player["color"]
         shipName = f"{player_color}-{game.getShipShortName(shipType)}"
         nested = "herRegroup" in buttonID
-        symbiote = moveCount == 0 and FactionData.has(player, "symbiotes")
+        reaver_free = moveCount == 0 and player.get("reaverFreeMove") is not None
+        symbiote = moveCount == 0 and FactionData.has(player, "symbiotes") and not reaver_free
         if symbiote:
             offer = player.get("hiveSymbiote", {})
             if (offer.get("message") != interaction.message.id or offer.get("origin") != originT
@@ -571,11 +606,23 @@ class MoveButtons:
         if error:
             await interaction.followup.send(error, ephemeral=True)
             return
+        if reaver_free and game.getShipShortName(shipType) != "int":
+            await interaction.followup.send("Reaver: only an Interceptor can take that free move.", ephemeral=True)
+            return
         if not symbiote:
             board = game.gamestate["board"]
             if (originT not in board or destination not in board
                     or "player_ships" not in board[originT] or "player_ships" not in board[destination]):
                 await interaction.followup.send("That move is no longer available.", ephemeral=True)
+                return
+            short = game.getShipShortName(shipType)
+            if (short in ("int", "cru", "drd", "sb")
+                    and not player.get(f"{PlayerHelper.blueprint_key(short)}_parts")):
+                await interaction.followup.send("Your faction does not have that ship blueprint.", ephemeral=True)
+                return
+            if PlayerShip(player, shipType).getRange() <= 0:
+                await interaction.followup.send("That ship has no Drive and cannot move on its own.",
+                                                ephemeral=True)
                 return
             count = int(moveCount) if not nested else None
             if MoveButtons.getMovableShipsOfType(game, player, originT, shipType, count) < 1:
@@ -600,6 +647,10 @@ class MoveButtons:
                         ephemeral=True)
                     return
         await MoveButtons.expireSymbiotes(game, player, interaction.channel)
+        carrier_path = None
+        if (not nested and not symbiote and not player.get("passed")
+                and MoveButtons.is_carrier_dread(player, shipType)):
+            carrier_path = MoveButtons.getMovePath(game, player, originT, destination, shipType)
         if one_move_per_ship(player) and 1 <= moveCount <= FactionData.action_apt(player, "move"):
             if MoveButtons.getMovableShipsOfType(game, player, originT, shipType, moveCount) < 1:
                 # a stale button, a ship that already moved, or a bad 3rd class
@@ -742,12 +793,220 @@ class MoveButtons:
                 ship_filter = buttonID.rsplit("_q", 1)[-1]
                 ship_filter = ship_filter.rsplit("_", 1)[-1]
                 queue_suffix = f"_{ship_filter}" if ship_filter in ("all", "sb", "int") else "_all"
+        if reaver_free:
+            return_count = int(player.pop("reaverFreeMove", moveCount))
+            context = player.pop("reaverFreeMoveContext", {}) or {}
+            game.update_player(player_helper)
+            await interaction.message.delete()
+            await MoveButtons.sendMoveContinuation(game, player, interaction, return_count,
+                                                   context.get("queue_remaining", 0), context.get("origin", ""),
+                                                   context.get("shipType", ""), context.get("suffix", ""),
+                                                   context.get("destination_label", ""),
+                                                   context.get("destination", ""), reaver_offer=False)
+            return
+        if (not nested and not lost and not player.get("passed") and FactionData.has(player, "carrier")
+                and game.getShipShortName(shipType) == "drd"
+                and f"{player_color}-drd" in game.gamestate["board"][destination].get("player_ships", [])
+                and (1 <= moveCount <= FactionData.action_apt(player, "move") or player.get("pulsarMove"))):
+            path = carrier_path or [originT, destination]
+            if len(path) <= 2:
+                ints = [ship for ship in game.gamestate["board"][originT].get("player_ships", [])
+                        if ship == f"{player_color}-int"]
+                if ints:
+                    max_carry = min(4, len(ints))
+                    player["carrierOffer"] = {
+                        "origin": originT, "destination": destination, "moveCount": moveCount,
+                        "queue_remaining": queue_remaining, "queue_suffix": queue_suffix,
+                        "shipType": shipType, "destination_label": game.get_tile_label(destination),
+                        "max": max_carry,
+                    }
+                    game.update_player(player_helper)
+                    view = View()
+                    for count in range(1, max_carry + 1):
+                        view.add_item(Button(label=f"Carry {count} Interceptor{'s' if count != 1 else ''}",
+                                             style=discord.ButtonStyle.green,
+                                             custom_id=f"FCID{player_color}_carrierChoose_{count}"))
+                    view.add_item(Button(label="No Interceptors", style=discord.ButtonStyle.gray,
+                                         custom_id=f"FCID{player_color}_carrierChoose_0"))
+                    await interaction.message.delete()
+                    await interaction.channel.send(
+                        f"{player['player_name']}, Carrier: choose how many Interceptors move with the Dreadnought"
+                        f" from {game.get_tile_label(originT)} to {game.get_tile_label(destination)}"
+                        f" (up to {max_carry}).", view=view)
+                    return
+            else:
+                pickup_sectors = [tile for index, tile in enumerate(path[:-1])
+                                  if any(ship == f"{player_color}-int"
+                                         for ship in game.gamestate["board"].get(tile, {}).get("player_ships", []))]
+                max_carry = min(4, sum(game.gamestate["board"].get(tile, {}).get("player_ships", [])
+                                       .count(f"{player_color}-int") for tile in pickup_sectors))
+                if max_carry:
+                    offer = {
+                        "mode": "path", "path": path, "moved": 0,
+                        "origin": originT, "destination": destination, "moveCount": moveCount,
+                        "queue_remaining": queue_remaining, "queue_suffix": queue_suffix,
+                        "shipType": shipType, "destination_label": game.get_tile_label(destination),
+                        "max": max_carry,
+                    }
+                    player["carrierOffer"] = offer
+                    game.update_player(player_helper)
+                    await interaction.message.delete()
+                    route = " → ".join(game.get_tile_label(tile) for tile in path)
+                    await interaction.channel.send(
+                        f"{player['player_name']}, Carrier: up to {max_carry} Interceptors may be picked up and"
+                        f" dropped off along the Dreadnought's route {route}. Choose moves one at a time,"
+                        " then press Done.", view=MoveButtons.carrierPathView(game, player, offer))
+                    return
         await interaction.message.delete()
         await MoveButtons.sendMoveContinuation(game, player, interaction, moveCount, queue_remaining,
                                                originT, shipType, queue_suffix, game.get_tile_label(destination),
                                                destination)
         if not lost and 1 <= moveCount <= FactionData.action_apt(player, "move"):
             await MoveButtons.offerSymbiotes(game, player, interaction, originT, shipType, destination)
+
+    @staticmethod
+    async def carrierChoose(game: GamestateHelper, player, interaction: discord.Interaction,
+                            player_helper: PlayerHelper, buttonID: str):
+        parts = buttonID.split("_")
+        count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else -1
+        offer = player.get("carrierOffer")
+        if offer is None or offer.get("mode") == "path":
+            await interaction.followup.send("That Carrier choice is no longer available.", ephemeral=True)
+            return
+        if count < 0 or count > offer["max"]:
+            await interaction.followup.send("That Carrier choice is no longer available.", ephemeral=True)
+            return
+        origin, destination = offer["origin"], offer["destination"]
+        color = player["color"]
+        ints = [ship for ship in game.gamestate["board"].get(origin, {}).get("player_ships", [])
+                if ship == f"{color}-int"]
+        if count > len(ints):
+            await interaction.followup.send("Those Interceptors are no longer in the starting sector.",
+                                            ephemeral=True)
+            return
+        player.pop("carrierOffer", None)
+        for _ in range(count):
+            game.move_unit(f"{color}-int", origin, destination)
+        if count:
+            game.fixshipsOrder(destination)
+            player_helper.specifyDetailsOfAction(
+                f"Carrier moved {count} Interceptor{'s' if count != 1 else ''} with the Dreadnought.")
+        game.update_player(player_helper)
+        if interaction.message is not None:
+            await interaction.message.delete()
+        if count:
+            drawing = DrawHelper(game.gamestate)
+            await interaction.channel.send(
+                f"{player['player_name']} carried {count} Interceptor{'s' if count != 1 else ''} from"
+                f" {game.get_tile_label(origin)} to {game.get_tile_label(destination)}.",
+                file=await asyncio.to_thread(drawing.board_tile_image_file, destination))
+        await MoveButtons.sendMoveContinuation(game, player, interaction, offer["moveCount"],
+                                               offer["queue_remaining"], origin, offer["shipType"],
+                                               offer["queue_suffix"], offer["destination_label"], destination)
+
+    @staticmethod
+    def carrierPathView(game: GamestateHelper, player, offer):
+        view = View()
+        color = player["color"]
+        board = game.gamestate["board"]
+        path = offer["path"]
+        if offer.get("moved", 0) < offer["max"]:
+            for index, pickup in enumerate(path[:-1]):
+                if f"{color}-int" not in board.get(pickup, {}).get("player_ships", []):
+                    continue
+                for drop in path[index + 1:]:
+                    view.add_item(Button(
+                        label=f"Carry INT: {game.get_tile_label(pickup)} → {game.get_tile_label(drop)}",
+                        style=discord.ButtonStyle.green,
+                        custom_id=f"FCID{color}_carrierMove_{pickup}_{drop}"))
+        view.add_item(Button(label="Done", style=discord.ButtonStyle.red,
+                             custom_id=f"FCID{color}_carrierDone"))
+        return view
+
+    @staticmethod
+    async def finishCarrierPath(game: GamestateHelper, player, interaction: discord.Interaction,
+                                player_helper: PlayerHelper, offer: dict):
+        player.pop("carrierOffer", None)
+        game.update_player(player_helper)
+        if interaction.message is not None:
+            await interaction.message.delete()
+        await MoveButtons.sendMoveContinuation(game, player, interaction, offer["moveCount"],
+                                               offer["queue_remaining"], offer["origin"], offer["shipType"],
+                                               offer["queue_suffix"], offer["destination_label"], offer["destination"])
+
+    @staticmethod
+    async def carrierPathMove(game: GamestateHelper, player, interaction: discord.Interaction,
+                              player_helper: PlayerHelper, buttonID: str):
+        parts = buttonID.split("_")
+        offer = player.get("carrierOffer")
+        if (len(parts) < 3 or offer is None or offer.get("mode") != "path"
+                or offer.get("moved", 0) >= offer["max"]):
+            await interaction.followup.send("That Carrier choice is no longer available.", ephemeral=True)
+            return
+        pickup, drop = parts[1], parts[2]
+        path = offer["path"]
+        if (pickup not in path or drop not in path or path.index(pickup) >= path.index(drop)
+                or f"{player['color']}-int" not in game.gamestate["board"].get(pickup, {}).get("player_ships", [])):
+            await interaction.followup.send("That Carrier move is no longer available.", ephemeral=True)
+            return
+        game.move_unit(f"{player['color']}-int", pickup, drop)
+        game.fixshipsOrder(pickup)
+        game.fixshipsOrder(drop)
+        offer["moved"] = offer.get("moved", 0) + 1
+        player["carrierOffer"] = offer
+        player_helper.specifyDetailsOfAction(
+            f"Carrier moved 1 Interceptor from {game.get_tile_label(pickup)} to {game.get_tile_label(drop)}.")
+        game.update_player(player_helper)
+        if interaction.message is not None:
+            await interaction.message.delete()
+        await interaction.channel.send(
+            f"{player['player_name']} carried 1 Interceptor from {game.get_tile_label(pickup)} to"
+            f" {game.get_tile_label(drop)} ({offer['moved']}/{offer['max']}).")
+        if offer["moved"] >= offer["max"]:
+            await MoveButtons.finishCarrierPath(game, player, interaction, player_helper, offer)
+            return
+        route = " → ".join(game.get_tile_label(tile) for tile in path)
+        await interaction.channel.send(
+            f"{player['player_name']}, Carrier route {route}: choose another Interceptor move or press Done.",
+            view=MoveButtons.carrierPathView(game, player, offer))
+
+    @staticmethod
+    async def carrierDone(game: GamestateHelper, player, interaction: discord.Interaction,
+                          player_helper: PlayerHelper):
+        offer = player.get("carrierOffer")
+        if offer is None or offer.get("mode") != "path":
+            await interaction.followup.send("That Carrier choice is no longer available.", ephemeral=True)
+            return
+        await MoveButtons.finishCarrierPath(game, player, interaction, player_helper, offer)
+
+    @staticmethod
+    async def reaverFreeMove(game: GamestateHelper, player, interaction: discord.Interaction,
+                             player_helper: PlayerHelper, buttonID: str):
+        if not FactionData.has(player, "reaver"):
+            await interaction.followup.send("Your faction cannot make a Reaver free move.", ephemeral=True)
+            return
+        if player.get("actionFinished"):
+            await interaction.followup.send("That action has already finished.", ephemeral=True)
+            return
+        if (player.get("moveActionActive") is False or player.get("passed") or player.get("pulsarMove")):
+            await interaction.followup.send("That free Interceptor move is no longer available.", ephemeral=True)
+            return
+        parts = buttonID.split("_")
+        move_count = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+        context = player.get("reaverFreeMoveContext")
+        if not context or context.get("moveCount") != move_count:
+            await interaction.followup.send("That free Interceptor move is no longer available.", ephemeral=True)
+            return
+        movable = any(MoveButtons.getMovableShipTypes(game, player, tile, 0, "int")
+                      for tile in MoveButtons.getListOfUnpinnedShipTiles(game, player, "int"))
+        if not movable:
+            await interaction.followup.send("No Interceptor can make that free move.", ephemeral=True)
+            return
+        player["reaverFreeMove"] = move_count
+        game.update_player(player_helper)
+        if interaction.message is not None:
+            await interaction.message.delete()
+        await MoveButtons.startMove(game, player, interaction, "startMove_0_int", False)
 
     @staticmethod
     async def offerSymbiotes(game: GamestateHelper, player, interaction: discord.Interaction, origin: str,
@@ -789,7 +1048,8 @@ class MoveButtons:
     @staticmethod
     async def sendMoveContinuation(game: GamestateHelper, player, interaction: discord.Interaction, moveCount: int,
                                    queue_remaining: int = 0, origin: str = "", shipType: str = "",
-                                   suffix: str = "", destination_label: str = "", destination: str = ""):
+                                   suffix: str = "", destination_label: str = "", destination: str = "",
+                                   reaver_offer: bool = True):
         view = View()
         if (moveCount > 0 and not player.get("passed") and FactionData.has(player, "raid")
                 and not player.get("pulsarMove") and not player.get("herCrossUsed")
@@ -818,6 +1078,20 @@ class MoveButtons:
                                  style=discord.ButtonStyle.green,
                                  custom_id=(f"FCID{player['color']}_moveQueueContinue_{origin}_{shipType}"
                                             f"_{destination}_{moveCount + 1}_{queue_remaining}{suffix}")))
+        if (reaver_offer and FactionData.has(player, "reaver") and not player.get("passed")
+                and not player.get("pulsarMove")
+                and 1 <= moveCount <= FactionData.action_apt(player, "move")
+                and shipType and game.getShipShortName(shipType) != "int"
+                and any(MoveButtons.getMovableShipTypes(game, player, tile, 0, "int")
+                        for tile in MoveButtons.getListOfUnpinnedShipTiles(game, player, "int"))):
+            player["reaverFreeMoveContext"] = {
+                "moveCount": moveCount, "queue_remaining": queue_remaining, "origin": origin,
+                "shipType": shipType, "suffix": suffix, "destination_label": destination_label,
+                "destination": destination,
+            }
+            game.update()
+            view.add_item(Button(label="Reaver: Move 1 Interceptor (free)", style=discord.ButtonStyle.green,
+                                 custom_id=f"FCID{player['color']}_reaverFreeMove_{moveCount}"))
         view.add_item(Button(label="Finish Action", style=discord.ButtonStyle.red,
                              custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,

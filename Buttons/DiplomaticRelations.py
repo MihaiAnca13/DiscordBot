@@ -30,8 +30,11 @@ class DiplomaticRelationsButtons:
             return
         view = View()
         drawing = DrawHelper(game.gamestate)
-        money = (player["money"] + player["science"] // FactionData.trade_value(player, "science")
-                 + player["materials"] // player["trade_value"])
+        money = (player["money"]
+                 + player["science"] // FactionData.trade_value(player, "science")
+                 * FactionData.trade_ratio(player, "science")
+                 + player["materials"] // FactionData.trade_value(player, "materials")
+                 * FactionData.trade_ratio(player, "materials"))
         if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
             money += player["colony_ships"]
         for minor in game.gamestate["minor_species"]:
@@ -68,10 +71,11 @@ class DiplomaticRelationsButtons:
                                                 ("science", discord.ButtonStyle.blurple)]:
                 ratio = FactionData.trade_value(player, resource_type)
                 if player[resource_type] >= ratio:
-                    val += player[resource_type] // ratio
+                    val += player[resource_type] // ratio * FactionData.trade_ratio(player, resource_type)
                     view.add_item(Button(label=f"Pay {ratio} {resource_type.capitalize()}",
                                          style=button_style,
-                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}"))
+                                         custom_id=(f"FCID{player['color']}_payAtRatio_{resource_type}"
+                                                    f"_{ratio}_money")))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label="Get 1 Money", style=discord.ButtonStyle.red, emoji=emojiC,

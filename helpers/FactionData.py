@@ -92,12 +92,18 @@ def trade_value(player, resource):
     return of(player).get(f"{resource}_trade_value", player["trade_value"])
 
 
+def trade_ratio(player, resource):
+    """Resources of another kind gained per trade of this one (3:2 trade for Dwarves/Reavers/Rho)."""
+    return of(player).get(f"{resource}_trade_ratio", 1)
+
+
 def trade_ratio_text(player):
     """The player's trade ratio as text, naming any resource that trades differently."""
     text = f"{player['trade_value']}:1"
     for resource in ("materials", "money", "science"):
-        if trade_value(player, resource) != player["trade_value"]:
-            text += f", {resource} {trade_value(player, resource)}:1"
+        cost, gain = trade_value(player, resource), trade_ratio(player, resource)
+        if cost != player["trade_value"] or gain != 1:
+            text += f", {resource} {cost}:{gain}"
     return text
 
 
@@ -114,6 +120,12 @@ def tech_masters_extra(player):
 def orbital_cube_types(player):
     """The cube types an orbital takes: gold only for Larval Hive."""
     return ["money"] if has(player, "larval_hive") else ["money", "science"]
+
+
+def orbital_return_types(player):
+    """Tracks a removed or destroyed orbital cube may return to."""
+    return ["money", "science", "material"] if has(player, "salvagers_and_miners") \
+        else orbital_cube_types(player)
 
 
 def science_trade_value(player):

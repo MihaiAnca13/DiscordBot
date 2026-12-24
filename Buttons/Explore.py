@@ -250,7 +250,8 @@ class ExploreButtons:
                 await InfluenceButtons.offerInfluenceDisc(
                     game, interaction.channel, msg[1], [player["color"]],
                     f"{player['player_name']}, choose whether or not"
-                    " to place influence in the tile." + game.displayPlayerStats(player))
+                    " to place influence in the tile." + game.displayPlayerStats(player),
+                    source="explore")
                 if all([game.gamestate["board"][msg[1]]["ancient"] == 0,
                         game.gamestate["board"][msg[1]]["disctile"] > 0]):
                     await DiscoveryTileButtons.exploreDiscoveryTile(game, msg[1], interaction, player)

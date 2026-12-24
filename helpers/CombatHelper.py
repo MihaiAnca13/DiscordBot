@@ -11,7 +11,7 @@ from Buttons.Influence import InfluenceButtons
 from Buttons.Population import PopulationButtons
 from Buttons.Reputation import ReputationButtons
 from Buttons.Upgrade import UpgradeButtons
-from helpers import FactionData, Hive
+from helpers import FactionData, Hive, Reavers
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
@@ -233,7 +233,7 @@ class Combat:
             game, interaction, f"removeInfluenceFinish_{pos}_graveYard", True, player)
         message = (f"{player['player_name']}, you may place your influence on the tile"
                    " now that you have destroyed all the enemy population.")
-        await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [player["color"]], message)
+        await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [player["color"]], message, source="combat")
         view = View()
         view.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -402,7 +402,7 @@ class Combat:
                 asyncio.create_task(thread2.send(message, view=view))
                 message = (f"{playerName}, you may place your influence on the tile"
                            " after destroying the enemy population.")
-                await InfluenceButtons.offerInfluenceDisc(game, thread2, pos, [winner], message)
+                await InfluenceButtons.offerInfluenceDisc(game, thread2, pos, [winner], message, source="combat")
                 view3 = View()
                 view3.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                       custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -448,7 +448,7 @@ class Combat:
             player = game.getPlayerObjectFromColor(playerColor)
             playerName = player['player_name']
             message = (f"{playerName}, you may place your influence on the tile after destroying the enemy population.")
-            await InfluenceButtons.offerInfluenceDisc(game, thread3, pos, playerSide, message)
+            await InfluenceButtons.offerInfluenceDisc(game, thread3, pos, playerSide, message, source="combat")
             view3 = View()
             view3.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                   custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -2671,7 +2671,7 @@ class Combat:
             game.remove_control(owner, pos)
             message = (f"{player['player_name']}, you may place your influence"
                        " on the tile now that you have destroyed all the enemy population.")
-            await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [player['color']], message)
+            await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [player['color']], message, source="combat")
             view3 = View()
             view3.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                   custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -2883,7 +2883,8 @@ class Combat:
                     view.add_item(Button(label=f"Roll {initiative} Ships", style=discord.ButtonStyle.green,
                                          custom_id=(f"{checker}rollDice_{pos}_{nextOwner}_{str(nextSpeed)}"
                                                     "_deleteMsg")))
-                if nextSpeed < 99 and len(Combat.getRetreatTiles(game, pos, nextOwner)) > 0:
+                if (nextSpeed < 99 and len(Combat.getRetreatTiles(game, pos, nextOwner)) > 0
+                        and Combat.can_retreat_at_speed(game, pos, nextOwner, nextSpeed)):
                     shipsSpeeds = Combat.getCombatantShipsBySpeed(game, nextOwner, ships, pos)
                     newSpeeds = 0
                     for ship in shipsSpeeds:
@@ -2926,6 +2927,31 @@ class Combat:
         asyncio.create_task(channel.send(msg, view=view))
 
     @staticmethod
+    def is_no_drive_interceptor(game: GamestateHelper, color: str, ship_type: str):
+        if color == "ai" or not FactionData.has(game.getPlayerObjectFromColor(color), "no_drive"):
+            return False
+        if game.getShipShortName(ship_type) != "int":
+            return False
+        seat = game.get_player_from_color(color)
+        return PlayerShip(game.gamestate["players"][seat], ship_type).getRange() <= 0
+
+    @staticmethod
+    def carrier_in_tile(game: GamestateHelper, pos: str, color: str):
+        return f"{color}-drd" in game.gamestate["board"].get(pos, {}).get("player_ships", [])
+
+    @staticmethod
+    def can_retreat_at_speed(game: GamestateHelper, pos: str, color: str, speed):
+        ships = game.gamestate["board"][pos].get("player_ships", [])
+        carrier = Combat.carrier_in_tile(game, pos, color)
+        for ship_speed, unit_type, _count in Combat.getCombatantShipsBySpeed(game, color, ships, pos):
+            if ship_speed != int(speed):
+                continue
+            if Combat.is_no_drive_interceptor(game, color, unit_type) and not carrier:
+                continue
+            return True
+        return False
+
+    @staticmethod
     async def completeRetreat(game: GamestateHelper, interaction: discord.Interaction, pos: str,
                               colorOrAI: str, speed, destination: str, playerObj=None):
         oldLength = len(Combat.findPlayersInTile(game, pos))
@@ -2935,6 +2961,7 @@ class Combat:
         player_ships = tile_map[pos]["player_ships"][:]
         # fixed before any ship leaves, or the last Hegemony ship gains +1 and stays behind
         solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
+        carrier = Combat.carrier_in_tile(game, pos, colorOrAI)
         player = game.get_player_from_color(colorOrAI)
         queen = FactionData.has(game.gamestate["players"].get(player), "queen")  # the Queen retreats like a ship
         for ship in player_ships:
@@ -2946,6 +2973,9 @@ class Combat:
                         game, colorOrAI, pos, Combat.translateShipAbrToName(shiptype)).get("speed", 0)
                         + solitary
                         == int(speed)):
+                    if (Combat.is_no_drive_interceptor(game, colorOrAI, shiptype)
+                            and not carrier):
+                        continue
                     game.move_unit(ship, pos, destination)
         if playerObj is None:
             playerObj = game.getPlayerObjectFromColor(colorOrAI)
@@ -3071,6 +3101,9 @@ class Combat:
         colorOrAI = buttonID.split("_")[2]
         speed = buttonID.split("_")[3]
         Carapace.close_controls(game, pos)
+        if not Combat.can_retreat_at_speed(game, pos, colorOrAI, speed):
+            await interaction.channel.send("No Drive: those Interceptors cannot retreat without a Carrier.")
+            return
         game.setRetreatingUnits((int(speed), colorOrAI), pos)
         tile_map = game.gamestate["board"]
         player_ships = tile_map[pos]["player_ships"][:]
@@ -3700,7 +3733,7 @@ class Combat:
                     message = (f"{playerName}, your Alliance may place an influence disc here. "
                                "The buttons are in order of entry to the sector, so the first of you to "
                                "want the disc should take it.")
-                await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, survivors, message)
+                await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, survivors, message, source="combat")
                 view3 = View()
                 view3.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                       custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -3727,7 +3760,7 @@ class Combat:
                     asyncio.create_task(interaction.channel.send(message, view=view))
                     message = (f"{playerName}, you may place your influence on the"
                                " tile after destroying the enemy population.")
-                    await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [winner], message)
+                    await InfluenceButtons.offerInfluenceDisc(game, interaction.channel, pos, [winner], message, source="combat")
                     view3 = View()
                     view3.add_item(Button(label="Put Down Population", style=discord.ButtonStyle.gray,
                                           custom_id=f"FCID{player['color']}_startPopDrop"))
@@ -3750,6 +3783,23 @@ class Combat:
                         message += (" The Phase Module Planets option was not declared at the start of this"
                                     " combat, so only the roll is available.")
                     asyncio.create_task(interaction.channel.send(message, view=view))
+        tile = game.gamestate["board"][pos]
+        destroyed = tile.pop("destroyedShips", [])
+        choices = Reavers.steal_choices(destroyed)
+        if choices:
+            for color in survivors:
+                if color == "ai":
+                    continue
+                reaver = game.getPlayerObjectFromColor(color)
+                if not FactionData.has(reaver, "steal"):
+                    continue
+                key = f"{pos}-{color}"
+                game.gamestate.setdefault("stealOffers", {})[key] = {
+                    "parts": choices, "position": pos, "color": color}
+                await interaction.channel.send(
+                    f"{reaver['player_name']}, Steal: choose 1 non-Ancient ship part copied from a destroyed"
+                    " ship to place now or keep for a future Upgrade Action.",
+                    view=Combat.stealView(color, pos, choices))
         for playerColor in players:
             game.gamestate["board"][pos].pop("retreatPenalty" + playerColor, None)
         game.gamestate["board"][pos].pop("ghostsRetreatPending", None)
@@ -3762,6 +3812,84 @@ class Combat:
         game.gamestate["board"][pos].pop("unresolvedHits", None)
         Combat.clear_phase_module(game, pos, keep_shift_ports=True)
 
+
+    @staticmethod
+    def stealView(color: str, pos: str, parts, page: int = 0):
+        """At most 25 buttons per view (22 parts plus navigation and Decline); parts stay in the offer."""
+        page_size = 22
+        pages = max(1, (len(parts) + page_size - 1) // page_size)
+        page = max(0, min(page, pages - 1))
+        view = View()
+        for part in parts[page * page_size:(page + 1) * page_size]:
+            view.add_item(Button(label=Reavers.part_name(part), style=discord.ButtonStyle.green,
+                                 custom_id=f"FCID{color}_stealPart_{pos}_{part}"))
+        if page > 0:
+            view.add_item(Button(label="Previous Choices", style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{color}_stealMore_{pos}_{page - 1}"))
+        if page + 1 < pages:
+            view.add_item(Button(label=f"More Choices ({page + 2}/{pages})", style=discord.ButtonStyle.blurple,
+                                 custom_id=f"FCID{color}_stealMore_{pos}_{page + 1}"))
+        view.add_item(Button(label="Decline Steal", style=discord.ButtonStyle.red,
+                             custom_id=f"FCID{color}_stealDecline_{pos}"))
+        return view
+
+    @staticmethod
+    async def stealMore(game: GamestateHelper, player, interaction: discord.Interaction, buttonID: str):
+        parts = buttonID.split("_")
+        if len(parts) < 3:
+            await interaction.followup.send("That Steal offer is no longer available.", ephemeral=True)
+            return
+        pos, page = parts[1], int(parts[2]) if parts[2].isdigit() else 0
+        key = f"{pos}-{player['color']}"
+        offer = game.gamestate.get("stealOffers", {}).get(key)
+        if offer is None or page < 0:
+            await interaction.followup.send("That Steal offer is no longer available.", ephemeral=True)
+            return
+        if interaction.message is not None:
+            await interaction.message.edit(view=Combat.stealView(player["color"], pos, offer["parts"], page))
+
+    @staticmethod
+    async def stealPart(game: GamestateHelper, player, interaction: discord.Interaction,
+                        player_helper: PlayerHelper, buttonID: str):
+        parts = buttonID.split("_", 2)
+        if len(parts) < 3:
+            await interaction.followup.send("That Steal offer is no longer available.", ephemeral=True)
+            return
+        _command, pos, part = parts
+        key = f"{pos}-{player['color']}"
+        offer = game.gamestate.get("stealOffers", {}).get(key)
+        if offer is None or part not in offer.get("parts", []):
+            await interaction.followup.send("That Steal offer is no longer available.", ephemeral=True)
+            return
+        game.gamestate["stealOffers"].pop(key, None)
+        if not game.gamestate["stealOffers"]:
+            game.gamestate.pop("stealOffers", None)
+        player_helper.stats.setdefault("ancient_parts", []).append(part)
+        game.update_player(player_helper)
+        if interaction.message is not None:
+            await interaction.message.edit(view=None)
+        name = Reavers.part_name(part)
+        await interaction.channel.send(
+            f"{player['player_name']} used Steal: copied the {name} from a destroyed ship."
+            " It may be placed now or kept for a future Upgrade Action.")
+        await UpgradeButtons.startUpgrade(game, player, interaction, False, part, "dum")
+
+    @staticmethod
+    async def stealDecline(game: GamestateHelper, player, interaction: discord.Interaction,
+                           buttonID: str):
+        parts = buttonID.split("_", 1)
+        pos = parts[1] if len(parts) > 1 else ""
+        key = f"{pos}-{player['color']}"
+        if key not in game.gamestate.get("stealOffers", {}):
+            await interaction.followup.send("That Steal offer is no longer available.", ephemeral=True)
+            return
+        game.gamestate["stealOffers"].pop(key, None)
+        if not game.gamestate["stealOffers"]:
+            game.gamestate.pop("stealOffers", None)
+        game.update()
+        if interaction.message is not None:
+            await interaction.message.edit(view=None)
+        await interaction.channel.send(f"{player['player_name']} declined Steal.")
 
     @staticmethod
     async def checkCombatEnd(game: GamestateHelper, interaction: discord.Interaction, pos: str, oldLength: int):

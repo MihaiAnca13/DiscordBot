@@ -503,6 +503,19 @@ class GamestateHelper:
                 player["materials"] += gained
 
         kind = ship.split("-")[1]
+        if "orb" not in ship and destroyer not in ("blackhole", "supernova"):
+            from helpers import Reavers
+            blueprint_kind = kind
+            parts = None
+            if owner == "ai":
+                parts = Reavers.ai_parts_for(self, blueprint_kind)
+            else:
+                owner_player = self.getPlayerObjectFromColor(owner)
+                key = Reavers.SHIP_KEYS.get(blueprint_kind)
+                if key and owner_player is not None:
+                    parts = list(owner_player.get(f"{key}_parts", []))
+            self.gamestate["board"][position].setdefault("destroyedShips", []).append(
+                {"owner": owner, "kind": blueprint_kind, "parts": parts})
         if kind == "sb" and FactionData.has(self.getPlayerObjectFromColor(owner), "queen"):
             kind = "queen"  # worth 3 Battle Rep tiles
             Hive.queen_destroyed(self, owner, destroyer)
@@ -531,6 +544,7 @@ class GamestateHelper:
             self.gamestate["board"][position].pop("combatEntryOrder", None)
             self.gamestate["board"][position].pop("firstShotPhase", None)
             self.gamestate["board"][position].pop("firstShotSide", None)
+            self.gamestate["board"][position].pop("destroyedShips", None)
             for player in self.gamestate["players"]:
                 color = self.gamestate["players"][player]["color"]
                 key = "ships_destroyed_by_" + color
@@ -1031,7 +1045,7 @@ class GamestateHelper:
                                                f"{', '.join(harvested)}.")
             for cube in range(orbitals):
                 view = View()
-                planetTypes = ["money", "science"]
+                planetTypes = FactionData.orbital_return_types(p1.stats)
                 for planetT in planetTypes:
                     if p1.stats[f"{planetT}_pop_cubes"] < 13:
                         view.add_item(Button(label=planetT.capitalize(), style=discord.ButtonStyle.blurple,

@@ -83,7 +83,9 @@ class SetupCommands(commands.GroupCog, name="setup"):
                       app_commands.Choice(name="The Swarm", value="swa"),
                       app_commands.Choice(name="The Hive", value="hiv"),
                       app_commands.Choice(name="Goblin Confederacy", value="gob"),
-                      app_commands.Choice(name="The Sentinels", value="sent")]
+                      app_commands.Choice(name="The Sentinels", value="sent"),
+                      app_commands.Choice(name="Dwarves", value="dwa"),
+                      app_commands.Choice(name="Reavers", value="rea")]
     
     @app_commands.choices(ai_ship_type=ai_choices2)
     @app_commands.choices(ai_ship=ai_ship_choices)

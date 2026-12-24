@@ -1,4 +1,4 @@
-"""Community factions from Children of Cog through the Sentinels: setup and a first round."""
+"""Community factions from Children of Cog through the Reavers: setup and a first round."""
 import random
 
 from Buttons.Draft import DraftButtons
@@ -113,3 +113,99 @@ def test_community5_factions_setup_and_first_round(games_dir, run, press):
         player["nano_tech"] += extra
     final.update()
     assert all(len(reload(game).get_player(pid)["nano_tech"]) >= 3 for pid in range(1, 10))
+
+
+def test_dwarves_and_reavers_setup_and_first_round(games_dir, run, press):
+    random.seed(0)
+    GameInit("Wave 6 first round", [[1, "<@1>"], [2, "<@2>"]],
+             "def", True, True, False, False, community_factions=True).create_game()
+    game = GamestateHelper(None, "aeb1")
+    game.setup_techs_and_outer_rim(2, False, False)
+    game.gamestate["discTiles"] = ["mog", "sci", "mat", "cru"]
+    game.gamestate["tile_deck_100"] = ["102", "103", "106", "107"]
+    game.gamestate["tile_deck_300"] = ["304", "306", "307", "308"]
+    game.update()
+    channel = FakeChannel("aeb1-actions")
+    interaction = FakeInteraction(channel, role_names=["aeb1"])
+    run(DraftButtons.generalSetup(interaction, game, [1, 2], ["dwa", "rea"]))
+
+    state = reload(game).gamestate
+    assert state["pre_game"]["tasks"] == []
+    colors = {pid: state["players"][str(pid)]["color"] for pid in (1, 2)}
+    assert colors == {1: "brown", 2: "red"}
+    dwa, rea = 1, 2
+    for pid, name, home in ((dwa, "Dwarves", "275"), (rea, "Reavers", "259")):
+        player = state["players"][str(pid)]
+        assert player["name"].startswith(name)
+        assert player["home_planet"] == home
+    dwa_tile = state["board"]["201"]
+    rea_tile = state["board"]["207"]
+    assert dwa_tile["sector"] == "275" and rea_tile["sector"] == "259"
+    assert dwa_tile["player_ships"] == [f"{colors[dwa]}-int"]
+    assert rea_tile["player_ships"] == [f"{colors[rea]}-int", f"{colors[rea]}-int"]
+    assert (dwa_tile["money_pop"], dwa_tile["material_pop"], dwa_tile["scienceadv_pop"],
+            dwa_tile["materialadv_pop"]) == ([1], [1], [0], [0])
+    assert (rea_tile["money_pop"], rea_tile["science_pop"], rea_tile["scienceadv_pop"],
+            rea_tile["materialadv_pop"]) == ([1], [1], [0], [0])
+    assert (state["players"][str(dwa)]["money_pop_cubes"],
+            state["players"][str(dwa)]["material_pop_cubes"],
+            state["players"][str(dwa)]["science_pop_cubes"]) == (11, 11, 12)
+    assert (state["players"][str(rea)]["money_pop_cubes"],
+            state["players"][str(rea)]["material_pop_cubes"],
+            state["players"][str(rea)]["science_pop_cubes"]) == (11, 12, 11)
+    assert state["players"][str(dwa)]["nano_tech"] == ["orb"]
+    assert state["players"][str(rea)]["military_tech"] == ["stb"]
+    assert len(state["players"][str(dwa)]["reputation_track"]) == 4
+    assert len(state["players"][str(rea)]["reputation_track"]) == 5
+    assert "cruiser_parts" not in state["players"][str(dwa)]
+    assert state["players"][str(dwa)]["ship_stock"] == [7, 0, 2, 4]
+    assert state["players"][str(rea)]["ship_stock"] == [6, 4, 1, 4]
+
+    explored = []
+    influenced = []
+    for pid, key in enumerate(["dwa", "rea"], 1):
+        state = reload(game).gamestate
+        color = colors[pid]
+        assert state["activePlayerColor"] == [color]
+        press(channel, pid, f"FCID{color}_startExplore")
+        explore = next(cid for cid in buttons(channel)
+                       if cid.startswith(f"FCID{color}_exploreTile_"))
+        position = explore.split("_")[2]
+        press(channel, pid, explore)
+        reserved = [cid for cid in buttons(channel)
+                    if cid.startswith(f"FCID{color}_reservedTile_{position}_")
+                    and "_random_" not in cid]
+        if reserved:
+            press(channel, pid, reserved[0])
+        press(channel, pid, find_button(channel, f"FCID{color}_placeTile_{position}_"))
+        influence = next((child.custom_id
+                          for content, kwargs in reversed(channel.sent)
+                          for child in getattr(kwargs.get("view"), "children", [])
+                          if child.custom_id.startswith(f"FCID{color}_addInfluenceFinish_{position}")), None)
+        if influence:
+            press(channel, pid, influence, channel.message_with(influence))
+            assert reload(game).gamestate["board"][position]["owner"] == color
+            influenced.append(position)
+        press(channel, pid, f"FCID{color}_finishAction")
+        press(channel, pid, f"FCID{color}_endTurn")
+        state = reload(game).gamestate
+        assert state["board"][position].get("sector") is not None
+        assert state["board"][position]["owner"] in (color, 0)
+        explored.append(position)
+
+    assert len(set(explored)) == 2
+    assert len(influenced) == 2
+    for pid in (dwa, rea):
+        player = reload(game).get_player(pid)
+        assert player["explore_action_counters"] == 1
+        assert len(player["owned_tiles"]) >= 1
+    assert reload(game).gamestate["activePlayerColor"] == [colors[dwa]]
+
+    for pid in (dwa, rea):
+        press(channel, pid, f"FCID{colors[pid]}_passForRound")
+    for pos, color in list(reload(game).gamestate.get("pendingDiscoveryResolutions", {}).items()):
+        pid = next(pid for pid, player_color in colors.items() if player_color == color)
+        press(channel, pid, f"FCID{color}_keepDiscForPoints_{pos}")
+    press(channel, dwa, "runUpkeep")
+    final = reload(game)
+    assert final.gamestate["roundNum"] == 2

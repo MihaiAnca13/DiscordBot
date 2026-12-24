@@ -2,6 +2,7 @@ import asyncio
 import discord
 from Buttons.Upgrade import UpgradeButtons
 from helpers import FactionData, Hive
+from helpers.Dwarves import salvagers_sectors
 from helpers.DrawHelper import DrawHelper
 from helpers.EmojiHelper import Emoji
 from helpers.GamestateHelper import GamestateHelper
@@ -16,7 +17,9 @@ class BuildButtons:
 
     @staticmethod
     def raidSuffix(buttonID: str):
-        """The trailing marker that keeps a nested Raid build inside its Move action."""
+        """The trailing marker that keeps a nested Raid build inside its Move action, or a Salvagers build."""
+        if "_salvage" in buttonID:
+            return "_salvage"
         if "herRaid_" not in buttonID:
             return ""
         return "_herRaid_" + buttonID.rsplit("_", 1)[1]
@@ -153,6 +156,9 @@ class BuildButtons:
                                                     f"{build} for {cost} materials."))
             return
         short = GamestateHelper.getShipShortName(ship)
+        if short in SHIP_CLASSES and not player.get(f"{PlayerHelper.blueprint_key(short)}_parts"):
+            await interaction.message.edit(content="Your faction does not have that ship blueprint.")
+            return
         if BuildButtons.hiveBlocks(game, player, loc, [short], build):
             await interaction.message.edit(content="You cannot build that ship here: ships need an Orbital in"
                                                    " the sector (Larval Hive), and the extra Gnats build is an"
@@ -243,6 +249,8 @@ class BuildButtons:
             if starbase_only and ship != "Starbase":
                 continue
             ship_short = game.getShipShortName(ship)
+            if ship_short in SHIP_CLASSES and not player.get(f"{PlayerHelper.blueprint_key(ship_short)}_parts"):
+                continue
             if ship_short in used or BuildButtons.hiveBlocks(game, player, build_loc, [ship_short],
                                                                            build.replace("none", "").split(";")):
                 continue
@@ -279,11 +287,15 @@ class BuildButtons:
                                  custom_id=f"FCID{player['color']}_finishAction"))
         view.add_item(Button(label="Reset Build", style=discord.ButtonStyle.gray,
                              custom_id=f"FCID{player['color']}_buildIn_{build_loc}" + suffix))
-        if suffix:
+        if suffix.startswith("_herRaid_"):
             view.add_item(Button(label="Back to Move", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{player['color']}_herBackToMove_{suffix.rsplit('_', 1)[1]}"))
-        view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
-                             custom_id=f"FCID{player['color']}_restartTurn"))
+        elif suffix == "_salvage":
+            view.add_item(Button(label="Back to Sectors", style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{player['color']}_salvagersBack"))
+        if suffix != "_salvage":
+            view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{player['color']}_restartTurn"))
         return view
 
     @staticmethod
@@ -335,12 +347,12 @@ class BuildButtons:
         spent = int(buttonID.split("_")[7])
         resource = buttonID.split("_")[8]
         suffix = BuildButtons.raidSuffix(buttonID)
-        ratio = FactionData.of(player).get("money_trade_ratio", 1) if resource == "Money" else 1
+        ratio = FactionData.trade_ratio(player, resource.lower())
         spent += ratio
         if resource == "Science":
             science -= FactionData.trade_value(player, "science")
         else:
-            money -= player["trade_value"]
+            money -= FactionData.trade_value(player, "money")
         # the 3:2 trade buys two materials, so an odd cost leaves one of them with the player
         if spent > int(cost):
             material = str(int(material) + spent - int(cost))
@@ -371,13 +383,10 @@ class BuildButtons:
             tradeVal = FactionData.trade_value(player, resource.lower())
             buttonElements = [f"FCID{player['color']}", "convertResource", build, str(cost),
                               build_loc, material, science, money, spent, resource]
-            if resource == "Science":
-                if int(science) >= tradeVal and int(spent) < int(cost):
-                    view.add_item(Button(label=f"{resource} ({str(tradeVal)}:1)", style=discord.ButtonStyle.gray,
-                                         custom_id="_".join(buttonElements) + suffix))
-            if resource == "Money":
-                if int(money) >= tradeVal and int(spent) < int(cost):
-                    ratio = FactionData.of(player).get("money_trade_ratio", 1)
+            if resource in ("Science", "Money"):
+                have = int(science) if resource == "Science" else int(money)
+                ratio = FactionData.trade_ratio(player, resource.lower())
+                if have >= tradeVal and int(spent) < int(cost):
                     view.add_item(Button(label=f"{resource} ({str(tradeVal)}:{ratio})", style=discord.ButtonStyle.gray,
                                          custom_id="_".join(buttonElements) + suffix))
 
@@ -385,11 +394,12 @@ class BuildButtons:
         if int(spent) >= int(cost):
             view.add_item(Button(label="Finish Build In This System", style=discord.ButtonStyle.red,
                                  custom_id="_".join(buttonElements) + suffix))
-        if suffix:
+        if suffix.startswith("_herRaid_"):
             view.add_item(Button(label="Back to Move", style=discord.ButtonStyle.gray,
                                  custom_id=f"FCID{player['color']}_herBackToMove_{suffix.rsplit('_', 1)[1]}"))
-        view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
-                             custom_id=f"FCID{player['color']}_restartTurn"))
+        if suffix != "_salvage":
+            view.add_item(Button(label="Restart Turn", style=discord.ButtonStyle.gray,
+                                 custom_id=f"FCID{player['color']}_restartTurn"))
         return view
 
     @staticmethod
@@ -401,16 +411,30 @@ class BuildButtons:
         science = int(buttonID.split("_")[4])
         money = int(buttonID.split("_")[5])
         suffix = BuildButtons.raidSuffix(buttonID)
-        moveCount = int(suffix.rsplit("_", 1)[1]) if suffix else 0
-        if player.get("actionFinished"):
+        salvage = suffix == "_salvage"
+        moveCount = int(suffix.rsplit("_", 1)[1]) if suffix.startswith("_herRaid_") else 0
+        if player.get("actionFinished") and not salvage:
             await interaction.channel.send("That action has already finished. Nothing was built.")
             return
         if player.get("buildSpendOpen") is False:
             await interaction.channel.send("That build spend was already finished. Nothing was built.")
             return
+        if salvage and loc not in salvagers_sectors(game, player):
+            await interaction.channel.send("That sector can no longer use Salvagers and Miners. Nothing was built.")
+            return
         if BuildButtons.buildLimit(player_helper.stats, suffix) < len(build):
             await interaction.channel.send("You cannot build any more units. Nothing was built.")
             return
+        if any(unit.split("-")[1] in SHIP_CLASSES
+               and not player.get(f"{PlayerHelper.blueprint_key(unit.split('-')[1])}_parts")
+               for unit in build):
+            await interaction.channel.send("Your faction does not have that ship blueprint. Nothing was built.")
+            return
+        for short in SHIP_CLASSES:
+            needed = sum(unit.split("-")[1] == short for unit in build)
+            if needed > player["ship_stock"][SHIP_CLASSES.index(short)]:
+                await interaction.channel.send("You do not have enough ships in stock. Nothing was built.")
+                return
         if BuildButtons.hiveBlocks(game, player, loc, build, build):
             await interaction.channel.send("Larval Hive: ships can only be built in a sector with an Orbital"
                                            " (the extra Gnats build is an Interceptor). Nothing was built.")
@@ -469,6 +493,16 @@ class BuildButtons:
         await interaction.channel.send("This is what the tile looks like after the build. They built the following:\n"
                                        + textSum,
                                        file=await asyncio.to_thread(drawing.board_tile_image_file, loc))
+        if salvage:
+            player_helper.stats["salvagersSectors"] = []
+            game.update_player(player_helper)
+            if interaction.message is not None:
+                await interaction.message.delete()
+            if any(unit.endswith("-orb") for unit in build):
+                from Buttons.Dwarves import DwarvesButtons
+                await DwarvesButtons.offerOrbitalPop(game, player_helper.stats, interaction, loc)
+            await interaction.channel.send("Salvagers and Miners build complete.")
+            return
         if suffix:
             if moveCount <= FactionData.action_apt(player, "move"):
                 await interaction.message.delete()

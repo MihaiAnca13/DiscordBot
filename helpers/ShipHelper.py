@@ -102,6 +102,12 @@ class PlayerShip(Ship):
         shifted = PlayerShip.shift_ports(player, pos).get(self.ship_type, "empty")
         self.build_ship_stats([shifted if part == "shp" else part for part in self.ship_parts],
                               [spine[1]] if len(spine) > 1 else [])
+        if (FactionData.has(player, "no_drive") and self.ship_type == "interceptor"
+                and self.range == 0):
+            keep = [index for index, die in enumerate(self.dice) if die != "pink"]
+            self.dice = [self.dice[index] for index in keep]
+            self.dice_sources = [self.dice_sources[index] for index in keep]
+            self.missile = [die for die in self.missile if die != "pink"]
         base_cost = 5 if "orb" in self.ship_type else None
         self.cost = PlayerHelper.get_ship_cost(player, self.ship_type, base_cost)
 
@@ -131,8 +137,11 @@ class PlayerShip(Ship):
         if any(index >= len(self.ship_parts) or not PlayerHelper.is_spine_gun(self.ship_parts[index])
                for index in spine):
             return False
+        no_drive_interceptor = (FactionData.has(self.player, "no_drive")
+                                and self.ship_type == "interceptor" and self.range == 0)
         return not any([self.range <= 0 and self.ship_type not in ["starbase", "orb"]
-                        and "shp" not in self.ship_parts,  # a shift port may become the cannon
+                        and "shp" not in self.ship_parts  # a shift port may become the cannon
+                        and not no_drive_interceptor,
                         self.energy < 0,
                         # Only a Harvester or Queen may add a drive beyond its printed Move.
                         self.range > self.player.get(f"base_{self.ship_type}_range", 0)

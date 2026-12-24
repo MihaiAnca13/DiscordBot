@@ -228,9 +228,11 @@ class PlayerHelper:
     @staticmethod
     def build_budget(player):
         """Materials available after the same resource trades offered when paying for a build."""
-        return (player["materials"] + player["science"] // FactionData.trade_value(player, "science")
+        return (player["materials"]
+                + player["science"] // FactionData.trade_value(player, "science")
+                * FactionData.trade_ratio(player, "science")
                 + player["money"] // FactionData.trade_value(player, "money")
-                * FactionData.of(player).get("money_trade_ratio", 1))
+                * FactionData.trade_ratio(player, "money"))
 
     def getAvailableShipParts(self):
         with open("data/parts.json", "r") as f:
@@ -345,10 +347,15 @@ class PlayerHelper:
                     else:
                         neutralCubes += 1  # its track is full, so the owner picks another track
                 else:
-                    if ("neutral" not in cube and "disc" not in cube
+                    if ("orbital" in cube and any(self.stats[f"{track}_pop_cubes"] < 13
+                                                  for track in FactionData.orbital_return_types(self.stats))):
+                        orbitalCubes += 1
+                    elif ("neutral" not in cube and "disc" not in cube
                             and min(self.stats["money_pop_cubes"], self.stats["science_pop_cubes"]) < 13):
                         orbitalCubes += 1
                     else:
                         neutralCubes += 1
             self.stats["graveYard"] = []
+        self.stats.pop("salvagersSectors", None)
+        self.stats.pop("salvagersOrbital", None)
         return neutralCubes, orbitalCubes

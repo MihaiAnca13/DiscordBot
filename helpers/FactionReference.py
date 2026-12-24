@@ -480,4 +480,49 @@ def faction_references(community_factions=True):
                          "- Home system Galedon (#219)."])
     send_community_sheet(message, "sentinels_board.png")
 
+    message = "\n".join(["# Dwarves",
+                         FactionData.starting_sector_line("dwa", sectors),
+                         "- Start with Orbitals in the Nano Tech track, 3 Materials / 3 Science / 3 Money,"
+                         " 3 Colony Ships and an Interceptor.",
+                         "- **Carrier:** With a Move Action, whenever you move a Dreadnought you may move up"
+                         " to 4 Interceptors with it. The Carrier is pinned first when it leaves its starting"
+                         " sector (ending its move); otherwise Interceptors may be picked up and dropped off"
+                         " in any sector you move through. Carrier also applies to Pulsar Move actions.",
+                         "- **No Drive:** You may remove the Drive from your Interceptors, but then they can"
+                         " only move with a Carrier, cannot retreat without a Carrier and may not fire Rift"
+                         " weapons.",
+                         "- **Salvagers and Miners:** You get 1 Build activation at the end of the Combat"
+                         " Phase, usable only in a sector you acquired that turn by exploration or battle."
+                         " It still costs Materials. Orbitals populated with it may place Materials;"
+                         " destroyed Orbitals may return a cube to any resource track.",
+                         "- Ships are slower and cost 1 more Materials, have 1 off-board Hull and there are"
+                         " no Cruisers. Activations: Explore 1, Research 1, Upgrade 2, Build 2, Move 1,"
+                         " Influence 2.",
+                         "- Trade: Materials 3:2; Science and Money 3:1. Four reputation slots"
+                         " (1 ambassador-only, 3 mixed).",
+                         "- Home system The Rock (#275). The board prints 273 and the card 227; both numbers"
+                         " are taken, so the bot uses the free sector 275."])
+    send_community_sheet(message, "dwarves_board.png")
+
+    message = "\n".join(["# Reavers",
+                         FactionData.starting_sector_line("rea", sectors),
+                         "- Start with Starbase in the Military Tech track, 2 Materials / 3 Science /"
+                         " 3 Money, 2 Colony Ships and two Interceptors.",
+                         "- **Reaver:** With a Move Action, whenever you move another ship you may move"
+                         " 1 Interceptor for free.",
+                         "- **Pirate-Lord:** With any Upgrade Action, you get a free Upgrade activation for"
+                         " your Dreadnought.",
+                         "- **Steal:** After any victory, take 1 non-Ancient ship part copied from a"
+                         " destroyed ship and place or keep it in the same manner as Ancient Ship Parts."
+                         " This includes destroyed Ancients, Guardians, etc.",
+                         "- All ships start with +1 Speed and -1 Power. You may only have 1 Dreadnought.",
+                         "- Activations: Explore 1, Research 1, Upgrade 2, Build 2, Move 2, Influence 2.",
+                         "- Trade: Science 3:2; Money and Materials 3:1. Five reputation slots"
+                         " (1 ambassador-only, 3 mixed, 1 reputation-only).",
+                         "- Home system Station X (#259). The card and board print 227 (already Sirius)"
+                         " and the home scan prints an older STATION LV427 nameplate with a stylised"
+                         " number; the bot uses the free sector 259 and the cleaned tile has no stale"
+                         " nameplate."])
+    send_community_sheet(message, "reavers_board.png")
+
     return references

@@ -156,7 +156,7 @@ class InfluenceButtons:
         return [pos for pos, offer in offers.items() if player["color"] in offer["colors"]]
 
     @staticmethod
-    async def offerInfluenceDisc(game: GamestateHelper, channel, pos: str, colors, message: str):
+    async def offerInfluenceDisc(game: GamestateHelper, channel, pos: str, colors, message: str, source=None):
         """Offer the disc in a sector: placing it or declining answers the offer."""
         view = View()
         for color in colors:
@@ -166,8 +166,10 @@ class InfluenceButtons:
             view.add_item(Button(label=f"Decline Influence Placement{suffix}", style=discord.ButtonStyle.red,
                                  custom_id=f"FCID{color}_declineInfluence_{pos}"))
         sent = await channel.send(message, view=view)
-        game.gamestate.setdefault("influenceOffers", {})[pos] = {
-            "colors": list(colors), "channel": channel.id, "message": sent.id}
+        offer = {"colors": list(colors), "channel": channel.id, "message": sent.id}
+        if source is not None:
+            offer["source"] = source
+        game.gamestate.setdefault("influenceOffers", {})[pos] = offer
         game.update()
 
     @staticmethod
@@ -281,8 +283,15 @@ class InfluenceButtons:
         if game.gamestate["board"][tileLoc].get("type", "") == "nebula":
             await interaction.channel.send("Nebula Sectors may never contain Influence Discs.")
             return
+        offer = game.gamestate.get("influenceOffers", {}).get(tileLoc)
         game.gamestate.get("influenceOffers", {}).pop(tileLoc, None)
         game.add_control(p1["color"], tileLoc)
+        if (FactionData.has(p1, "salvagers_and_miners") and offer is not None
+                and offer.get("source") in ("explore", "combat")):
+            sectors = p1.setdefault("salvagersSectors", [])
+            if tileLoc not in sectors:
+                sectors.append(tileLoc)
+            game.update()
         if p1.get("influenceActionActive"):
             if p1.get("influenceActionReturned", 0):
                 p1["influenceActionReturned"] -= 1
@@ -394,7 +403,8 @@ class InfluenceButtons:
                                                "please tell the bot what track you want it to go on.", view=view)
             if orbitalCubes > 0:
                 view = View()
-                planetTypes = ["money", "science"]
+                planetTypes = (FactionData.orbital_return_types(p1) if graveYard
+                               else FactionData.orbital_cube_types(p1))
                 for planetT in planetTypes:
                     if p1[f"{planetT}_pop_cubes"] < 13:
                         view.add_item(Button(label=planetT.capitalize(), style=discord.ButtonStyle.blurple,

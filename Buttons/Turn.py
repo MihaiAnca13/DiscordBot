@@ -149,6 +149,10 @@ class TurnButtons:
                                 custom_id=f"startMinorRelations"))
         if any(Hive.has_queen(other) for other in game.gamestate["players"].values()):
             view.add_item(Button(label="Hive: Harvest", style=discord.ButtonStyle.gray, custom_id="hiveHarvest"))
+        if any(FactionData.has(other, "salvagers_and_miners")
+               for other in game.gamestate["players"].values()):
+            view.add_item(Button(label="Dwarves: Salvagers and Miners", style=discord.ButtonStyle.gray,
+                                 custom_id="dwarvesSalvagers"))
         view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
         return view
 
@@ -248,7 +252,7 @@ class TurnButtons:
             await interaction.channel.send(f"{player['player_name']} does not have enough {resource_type} to trade.")
             return
         msg = player_helper.adjust_resource(resource_type, -trade_value)
-        msg2 = player_helper.adjust_resource(resource_type2, 1)
+        msg2 = player_helper.adjust_resource(resource_type2, FactionData.trade_ratio(player, resource_type))
         game.update_player(player_helper)
         await interaction.channel.send(msg)
         await interaction.channel.send(msg2)
@@ -335,6 +339,13 @@ class TurnButtons:
             msg = (" Some influence discs still have to be placed or declined in the Combat Phase:\n")
             for pos, offer in pending.items():
                 msg += f"Tile {pos}: {', '.join(offer['colors'])}\n"
+            await interaction.channel.send(msg)
+            return
+        steals = game.gamestate.get("stealOffers", {})
+        if steals:
+            msg = " Reaver Steal offers still have to be answered or declined:\n"
+            for key, offer in steals.items():
+                msg += f"Tile {offer['position']}: {game.getPlayerObjectFromColor(offer['color'])['player_name']}\n"
             await interaction.channel.send(msg)
             return
         harvesting = [player for player in game.gamestate["players"].values()
@@ -798,7 +809,8 @@ class TurnButtons:
             player_helper.stats.pop("phaseSwappedThisAction", None)
         for key in ("midasBoost", "gnatsBuild", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "armadaBuiltClasses", "armadaMoves", "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
-                    "researchUpgrade", "researchOwed", "freeTechOffer", "exploreFinishMessage"):
+                    "researchUpgrade", "researchOwed", "freeTechOffer", "exploreFinishMessage",
+                    "carrierOffer", "reaverFreeMove", "reaverFreeMoveContext", "pirateLordAvailable"):
             player_helper.stats.pop(key, None)
         game.update_player(player_helper)
         await TurnButtons.checkTraitor(game, player, interaction, player_helper)

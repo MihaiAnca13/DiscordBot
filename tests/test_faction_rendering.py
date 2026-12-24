@@ -200,6 +200,8 @@ def test_faction_rendering(start_game, monkeypatch, faction):
     ships = ["interceptor", "cruiser", "dreadnought", "starbase"]
     if faction == "wul":
         ships.remove("interceptor")
+    if faction == "dwa":
+        ships.remove("cruiser")
     if faction == "rho":
         ships.remove("dreadnought")
     if faction == "exl":

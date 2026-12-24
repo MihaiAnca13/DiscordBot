@@ -97,8 +97,12 @@ class DiscoveryTileButtons:
                "You may keep it for 2 points at the end of the game or use it for its ability.")
 
         view = View()
-        view.add_item(Button(label="Use it for its ability", style=discord.ButtonStyle.green,
-                             custom_id=f"FCID{player['color']}_usedDiscForAbility_{disc}_{tile}"))
+        can_use = not (discTile_data[disc]["spawn"] == "cruiser" and not player.get("cruiser_parts"))
+        if can_use:
+            view.add_item(Button(label="Use it for its ability", style=discord.ButtonStyle.green,
+                                 custom_id=f"FCID{player['color']}_usedDiscForAbility_{disc}_{tile}"))
+        else:
+            msg += " Your faction has no Cruisers, so it can only be kept for 2 points."
         view.add_item(Button(label="Get 2 Points", style=discord.ButtonStyle.red, custom_id=f"FCID{player['color']}_keepDiscForPoints_{tile}"))
         await DiscoveryTileButtons.sendPendingPrompt(game, tile, interaction.channel, msg, view, file=file)
 
@@ -188,6 +192,10 @@ class DiscoveryTileButtons:
         with open("data/discoverytiles.json") as f:
             discTile_data = json.load(f)
         discName = discTile_data[disc]["name"]
+        if discTile_data[disc]["spawn"] == "cruiser" and not player.get("cruiser_parts"):
+            await DiscoveryTileButtons.keepDiscForPoints(game, player_helper, interaction,
+                                                         "keepDiscForPoints_" + tile)
+            return True
         await interaction.message.edit(view=None)
         await interaction.channel.send(f"{player['player_name']} chose to use the '{discName}' ability")
         pending_task = True

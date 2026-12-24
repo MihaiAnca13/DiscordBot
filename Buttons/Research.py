@@ -76,7 +76,7 @@ class ResearchButtons:
             for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
                                                 ("money", discord.ButtonStyle.blurple)]:
                 if player[resource_type] >= trade_value:
-                    ratio = FactionData.of(player).get("money_trade_ratio", 1) if resource_type == "money" else 1
+                    ratio = FactionData.trade_ratio(player, resource_type)
                     val += player[resource_type] // trade_value * ratio
                     view.add_item(Button(label=f"Pay {trade_value} {resource_type.capitalize()}",
                                          style=button_style,
@@ -99,12 +99,13 @@ class ResearchButtons:
             player_helper.stats["researchOwed"] = owed
             msg = player_helper.adjust_science(-paid)
             game.update_player(player_helper)
-            money_ratio = FactionData.of(player).get("money_trade_ratio", 1)
+            material_ratio = FactionData.trade_ratio(player, "materials")
+            money_ratio = FactionData.trade_ratio(player, "money")
             owed_note = f" {owed} Science still owed for this research.\n"
-            if money_ratio > 1:
+            if material_ratio > 1 or money_ratio > 1:
                 await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n{owed_note}"
                                                "Please pay the rest of the cost by trading other resources "
-                                               f"at your materials ratio of {trade_value}:1 or your money"
+                                               f"at your materials ratio of {trade_value}:{material_ratio} or your money"
                                                f" ratio of {trade_value}:{money_ratio}.")
             else:
                 await interaction.channel.send(f"Attempted to pay a cost of {str(cost)}{msg}.\n{owed_note}"
@@ -326,10 +327,9 @@ class ResearchButtons:
         if player.get("colony_ships", 0) > 0 and FactionData.has(player, "colony_ship_resources"):
             extra += player["colony_ships"]
         trade_value = FactionData.science_trade_value(player)
-        money_value = player["money"] // trade_value
-        money_value *= FactionData.of(player).get("money_trade_ratio", 1)
-
-        return player["science"] + money_value + (player["materials"] // trade_value) + extra
+        money_value = player["money"] // trade_value * FactionData.trade_ratio(player, "money")
+        material_value = player["materials"] // trade_value * FactionData.trade_ratio(player, "materials")
+        return player["science"] + money_value + material_value + extra
 
     @staticmethod
     async def startResearch(game: GamestateHelper, player, player_helper: PlayerHelper,
@@ -411,16 +411,17 @@ class ResearchButtons:
                 view.add_item(decline)
             else:
                 view2.add_item(decline)
-        money_ratio = FactionData.of(player).get("money_trade_ratio", 1)
+        material_ratio = FactionData.trade_ratio(player, "materials")
+        money_ratio = FactionData.trade_ratio(player, "money")
         if setup:
             await interaction.channel.send(f"{player['player_name']}, choose one technology to buy using only"
                                            f" your {player['science']} initial science, or decline."
                                            " The discounted cost is in parentheses.", view=view)
-        elif money_ratio > 1:
+        elif material_ratio > 1 or money_ratio > 1:
             await interaction.channel.send(f"{player['player_name']}, select the tech you would like to acquire. "
                                            "The discounted cost is in parentheses. You currently have "
                                            f"{str(player['science'])} science, and can trade materials at a "
-                                           f"{FactionData.science_trade_value(player)}:1 ratio or money at "
+                                           f"{FactionData.science_trade_value(player)}:{material_ratio} ratio or money at "
                                            f"{FactionData.science_trade_value(player)}:{money_ratio} ratio.",
                                            view=view)
         else:
@@ -550,8 +551,11 @@ class ResearchButtons:
         parts = buttonID.split("_")
         resource_type = parts[1]
         # the ratio rides in the id (Goblins pay 6 for Science); ids posted before it existed carry none
-        trade_value = int(parts[2]) if len(parts) > 2 else FactionData.trade_value(player, resource_type)
-        research = len(parts) > 3 and parts[3] == "research"
+        trade_value = (int(parts[2]) if len(parts) > 2 and parts[2].isdigit()
+                       else FactionData.trade_value(player, resource_type))
+        context = parts[3] if len(parts) > 3 else "money"
+        research = context == "research"
+        target = "science" if research else context
         if research:
             if "researchOwed" not in player:
                 await interaction.followup.send("That research payment is no longer available.", ephemeral=True)
@@ -562,16 +566,30 @@ class ResearchButtons:
         if trade_value > player[resource_type]:
             await interaction.channel.send(f"{player['player_name']} does not have enough {resource_type} to trade.")
             return
+        gain = FactionData.trade_ratio(player, resource_type)
         msg = player_helper.adjust_resource(resource_type, -trade_value)
         if research:
-            owed = int(player["researchOwed"]) - 1
+            paid = min(int(player["researchOwed"]), gain)
+            owed = int(player["researchOwed"]) - paid
             player_helper.stats["researchOwed"] = owed
+            if gain > paid:
+                player_helper.stats["science"] += gain - paid
+            bookkeeping = None
+        else:
+            if target not in ("materials", "money", "science"):
+                target = "money"
+            bookkeeping = player_helper.adjust_resource(target, gain)
         game.update_player(player_helper)
         await interaction.channel.send(msg)
         if research:
+            if gain > paid:
+                await interaction.channel.send(f"Trade gave {gain} Science: {paid} paid the research and"
+                                               f" {gain - paid} went to your Science storage.")
             await interaction.channel.send(
                 "Research cost paid in full." if owed == 0
-                else f"Research payment recorded: 1 Science paid; {owed} Science still owed.")
+                else f"Research payment recorded: {paid} Science paid; {owed} Science still owed.")
+        elif bookkeeping:
+            await interaction.channel.send(bookkeeping)
 
     @staticmethod
     async def gain5resource(game: GamestateHelper, player, player_helper: PlayerHelper,

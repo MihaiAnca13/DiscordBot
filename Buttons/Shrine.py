@@ -34,11 +34,18 @@ class ShrineButtons:
         extra = 0
         if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
             extra += player["colony_ships"]
-        trade = player["trade_value"]
+        money_trade = FactionData.trade_value(player, "money")
         sci = FactionData.trade_value(player, "science")
-        matAval = player["materials"] + player["money"] // trade + player["science"] // sci + extra
-        moneyAval = player["money"] + player["science"] // sci + player["materials"] // trade + extra
-        scienceAval = player["science"] + player["money"] // trade + player["materials"] // trade + extra
+        mat_trade = FactionData.trade_value(player, "materials")
+        money_ratio = FactionData.trade_ratio(player, "money")
+        sci_ratio = FactionData.trade_ratio(player, "science")
+        mat_ratio = FactionData.trade_ratio(player, "materials")
+        matAval = (player["materials"] + player["money"] // money_trade * money_ratio
+                   + player["science"] // sci * sci_ratio + extra)
+        moneyAval = (player["money"] + player["science"] // sci * sci_ratio
+                     + player["materials"] // mat_trade * mat_ratio + extra)
+        scienceAval = (player["science"] + player["money"] // money_trade * money_ratio
+                       + player["materials"] // mat_trade * mat_ratio + extra)
         if resource == "material":
             return matAval
         elif resource == "science":
@@ -104,10 +111,12 @@ class ShrineButtons:
             for resource_type, button_style in [("materials", discord.ButtonStyle.gray),
                                                 ("money", discord.ButtonStyle.green),
                                                 ("science", discord.ButtonStyle.blurple)]:
-                if player[resource_type] >= FactionData.trade_value(player, resource_type):
-                    view.add_item(Button(label=f"Pay {FactionData.trade_value(player, resource_type)} {resource_type.capitalize()}",
+                ratio = FactionData.trade_value(player, resource_type)
+                if player[resource_type] >= ratio:
+                    view.add_item(Button(label=f"Pay {ratio} {resource_type.capitalize()}",
                                          style=button_style,
-                                         custom_id=f"FCID{player['color']}_payAtRatio_{resource_type}"))
+                                         custom_id=(f"FCID{player['color']}_payAtRatio_{resource_type}"
+                                                    f"_{ratio}_{resourceType}")))
             if player["colony_ships"] > 0 and FactionData.has(player, "colony_ship_resources"):
                 emojiC = Emoji.getEmojiByName("colony_ship")
                 view.add_item(Button(label=f"Get 1 {resourceType}", style=discord.ButtonStyle.red, emoji=emojiC,

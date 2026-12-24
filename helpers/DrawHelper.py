@@ -691,6 +691,12 @@ class DrawHelper:
             return "1* UPG"
         if action == "move" and FactionData.has(player, "symbiotes"):
             return "+ SYMBIOTE"  # the board prints "2+": a teleport rides along
+        if action == "move" and FactionData.has(player, "carrier"):
+            return "+CARRIER"
+        if action == "upgrade" and FactionData.has(player, "pirate_lord"):
+            return "+1 DREAD"
+        if action == "move" and FactionData.has(player, "reaver"):
+            return "+REAVER"
         return None
 
     @staticmethod
@@ -1282,10 +1288,16 @@ class DrawHelper:
         if "discoveryTileBonusPointTiles" in player:
             listOfAncient = listOfAncient + player["discoveryTileBonusPointTiles"]
         newX = 500
+        with open("data/parts.json") as f:
+            part_data = json.load(f)
         for part in listOfAncient:
-            discName = discTile_data[part]["name"]
-            part_path = ("images/resources/components/discovery_tiles/discovery"
-                         f"_{discName.replace(' ', '_').lower()}.png")
+            if part in discTile_data:
+                discName = discTile_data[part]["name"]
+                part_path = ("images/resources/components/discovery_tiles/discovery"
+                             f"_{discName.replace(' ', '_').lower()}.png")
+            else:
+                discName = part_data.get(part, {}).get("name", part)
+                part_path = f"images/resources/components/upgrades/{discName.lower().replace(' ', '_')}.png"
             part_image = self.use_resized_image(part_path, (80, 80))
             context.paste(part_image, (newX, 700), mask=part_image)
             newX += 85
@@ -1519,8 +1531,10 @@ class DrawHelper:
             shipFullName = self.getShipFullName(ship)
             if ship == "orb" and faction != "exile":
                 continue
-            # A faction without an Interceptor blueprint (Wulfen) leaves its space empty.
+            # A faction without an Interceptor/Cruiser blueprint leaves its space empty.
             if ship == "int" and not player.get("interceptor_parts"):
+                continue
+            if ship == "cru" and not player.get("cruiser_parts"):
                 continue
             ship_blueprint_path = f"images/resources/components/layouts/blueprints/blueprint_{shipFullName}.png"
             if faction == "planta":
@@ -1665,7 +1679,7 @@ class DrawHelper:
         if player.get("interceptor_parts"):
             process_parts(player["interceptor_parts"], interceptCoord, referenceX,sizeOfSquare,"interceptor",
                           slot_cells.get("int"))
-        cruiser_parts = player["cruiser_parts"]
+        cruiser_parts = player.get("cruiser_parts", [])
         dread_parts = player["dread_parts"]
         if faction in ("cog", "midas", "horde") and player.get("blueprint_slots"):
             # Existing saves stored parts in the temporary custom-layout order.

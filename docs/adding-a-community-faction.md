@@ -51,7 +51,7 @@ The fields in use:
 | `midas_touch_costs` | `TurnButtons.midasTouch` | the printed money costs per action for the paid extra activation |
 | `call_to_arms_materials` | `GamestateHelper.destroy_ship` | materials gained per ship type destroyed while the sector is not yours |
 | `tech_masters_extra` | `ResearchButtons.calculate_cost` | the first wrong-tray extra and the step added to each later use |
-| `discovery_part_vp`, `discovery_part_ship_cost`, `money_trade_ratio`, `reputation_draw_money` | scoring, `PlayerHelper.get_ship_cost`, trade and reputation flows | the named number where an ability is a count |
+| `discovery_part_vp`, `discovery_part_ship_cost`, `<resource>_trade_ratio`, `science_buy_value`, `<resource>_trade_value`, `reputation_draw_money` | scoring, `PlayerHelper.get_ship_cost`, `FactionData.trade_value`/`trade_ratio`, trade and reputation flows | the named number where an ability is a count or a trade rate differs (`3:2` for one resource uses `<resource>_trade_ratio`: `money`, `materials` or `science`) |
 
 An ability whose behavior is a flow (Techno-Magic, Power of the Ancients,
 two discovery choices) keeps its implementation where the flow lives — the
@@ -130,6 +130,11 @@ Lyra's `shrine_type`), as fields setup copies in for that faction only.
 - **A new once-per-round limit needs a round key.** The missile round is every speed in 91..999 and each engagement round is `tile["engagementRound"]` (it only advances when a first-shot phase is over); store the last round used per colour on the tile and clear it in `startCombat`. When one prompt of a salvo spends the limit, void the sibling prompts of that round instead of leaving them live.
 - **A hit-or-miss reroll rides the Hegemony Nine Lives pending-prompt flow.** `offerNineLives` / `resolveNineLives` already carry the whole die context, hold the initiative and refuse a second answer; Lyra's `offerLyraReroll` flow only handles missed dice. Give the entry a flag for which faction pays (a colony ship, or nothing) instead of building a second prompt. Auto-roll never offers it.
 - **Tests cannot press a button on a deleted message.** `press` finds the message holding the button; once the flow deleted it (a ship was picked, a menu was replaced) the press does nothing. Start a new flow per assertion, or parametrize.
+- **The card's reputation icon row can disagree with the board's slot frames.** Count and type slots from the board frames; a revised card may draw an extra generic icon the physical board does not have. Record which source won the reading.
+- **A printed home sector number can collide with an AI/guardian sector, not only another faction's home.** If the number already exists in `data/sectors.json` (including the defended ring-2 sectors), keep that sector and add the new home under the nearest free id; note the bot's id in the reference text.
+- **A home tile scan can print an older station name or number than the card/board.** Use the card/board for the data name and reference text, and inpaint/remove the stale nameplate or number in the `numberless` tile so the map position number is the only number shown.
+- **A missing emblem/portrait/ambassador can be rebuilt from the card once the user approves.** Crop the emblem for `factionImages/<art>_image.png`, and build the 512 ambassador from the card portrait using an existing 512 ambassador's alpha shape plus the shared yellow "1" shield and translucent square overlay (as the Goblin ambassador was built). A missing home tile may similarly be composed from the board's home-system panel with the standard VP/artifact shield, wormhole half-rings and card planet squares, then checked with the home-tile layout tests.
+- **A faction with no ship blueprint omits `<ship>_parts`, sets its `ship_stock` slot to 0, and must be skipped by the player-area renderer.** Wulfen has no Interceptor and Dwarves have no Cruiser; the build menu hides them through stock/build checks and the missing class image is not required.
 
 ## Shared state machines an ability can reach
 

@@ -8,6 +8,7 @@ from Buttons.Build import BuildButtons
 from Buttons.Alliance import AllianceButtons
 from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
 from Buttons.DiscoveryTile import DiscoveryTileButtons
+from Buttons.Dwarves import DwarvesButtons
 from Buttons.Draft import DraftButtons
 from Buttons.Explore import ExploreButtons
 from Buttons.FactionSheet import FactionSheet
@@ -48,7 +49,8 @@ ANSWER_BUTTONS = ("selectDiscTile", "exploreDiscoveryTile", "keepDiscForPoints",
                   "wolfPack", "cheapestTech", "shiftPortDone", "phaseModuleDone", "phaseModuleNone", "phaseBombing", "nineLives", "gnatsSacrifice",
                   "lyraReroll", "lyraDecline",
                   "preGameOrbital", "midasNeutralPop", "declineSetupTech", "saveDiscoveryPart", "gain3resource",
-                  "finishSetupResources", "placeHarvester", "harvesterResource", "declineFreeTech")
+                  "finishSetupResources", "placeHarvester", "harvesterResource", "declineFreeTech",
+                  "carrierChoose", "carrierDone", "stealPart", "stealDecline", "salvagersPop")
 
 
 async def acknowledge(interaction):
@@ -301,6 +303,20 @@ class ButtonListener(commands.Cog):
             moveCount = customID.rsplit("_", 1)[1]
             await BuildButtons.startBuild(game, player, interaction, f"startBuild2_herRaidBuild_{moveCount}",
                                           player_helper)
+        elif customID.startswith("carrierChoose"):
+            await MoveButtons.carrierChoose(game, player, interaction, player_helper, customID)
+        elif customID.startswith("carrierMove"):
+            await MoveButtons.carrierPathMove(game, player, interaction, player_helper, customID)
+        elif customID.startswith("carrierDone"):
+            await MoveButtons.carrierDone(game, player, interaction, player_helper)
+        elif customID.startswith("stealMore"):
+            await Combat.stealMore(game, player, interaction, customID)
+        elif customID.startswith("stealPart"):
+            await Combat.stealPart(game, player, interaction, player_helper, customID)
+        elif customID.startswith("stealDecline"):
+            await Combat.stealDecline(game, player, interaction, customID)
+        elif customID.startswith("reaverFreeMove"):
+            await MoveButtons.reaverFreeMove(game, player, interaction, player_helper, customID)
         elif customID.startswith("herRegroupMove"):
             phase = customID.rsplit("_", 1)[1]
             await MoveButtons.startMove(game, player, interaction, f"startMove_1_herRegroup_{phase}", True)
@@ -396,6 +412,12 @@ class ButtonListener(commands.Cog):
             await BuildButtons.finishBuild(game, player, interaction, customID)
         elif customID.startswith("finishSpendForBuild"):
             await BuildButtons.finishSpendForBuild(game, player, interaction, customID, player_helper)
+        elif customID == "dwarvesSalvagers":
+            await DwarvesButtons.startSalvagers(game, player, interaction)
+        elif customID.startswith("salvagersBack"):
+            await DwarvesButtons.backToSectors(game, player, interaction)
+        elif customID.startswith("salvagersPop"):
+            await DwarvesButtons.populateOrbital(game, player, interaction, customID)
         elif customID.startswith("phaseTechUpgrade"):
             await BuildButtons.phaseTechUpgrade(game, player, interaction, customID, player_helper)
         elif customID.startswith("phaseTechResume"):
@@ -426,6 +448,8 @@ class ButtonListener(commands.Cog):
             await UpgradeButtons.startUpgrade(game, player, interaction, False, "free", "1")
         elif customID.startswith("finishInfiniteUpgrade"):
             await UpgradeButtons.finishInfiniteUpgrade(game, player, interaction, player_helper)
+        elif customID.startswith("pirateLordUpgrade"):
+            await UpgradeButtons.pirateLordUpgrade(game, player, interaction, customID)
         elif customID.startswith("adaptiveStart"):
             await UpgradeButtons.adaptiveStart(game, player, interaction, customID)
         elif customID.startswith("adaptiveSector"):
