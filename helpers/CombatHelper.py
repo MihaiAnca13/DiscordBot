@@ -499,8 +499,7 @@ class Combat:
                     player = game.get_player_from_color(colorOrAI)
                     ship = PlayerShip(game.gamestate["players"][player], unitType, pos)
                     ships.append((ship.speed + Combat.phase_mode(
-                        game, colorOrAI, pos, Combat.translateShipAbrToName(unitType)).get("speed", 0)
-                        + Combat.solitary_hunter_bonus(game, pos, colorOrAI),
+                        game, colorOrAI, pos, Combat.translateShipAbrToName(unitType)).get("speed", 0),
                         unitType))
         sorted_ships = sorted(ships, key=lambda x: x[0], reverse=True)
         sorted_ships_grouped = []
@@ -560,7 +559,7 @@ class Combat:
 
     @staticmethod
     def solitary_hunter_bonus(game: GamestateHelper, pos: str, colorOrAI: str):
-        """Hegemony: +1 Initiative and +1 to Hit while exactly one of its ships is in the battle."""
+        """Hegemony: +1 to Hit while exactly one of its ships is in the battle."""
         if colorOrAI == "ai":
             return 0
         if not FactionData.has(game.getPlayerObjectFromColor(colorOrAI), "solitary_hunter"):
@@ -680,7 +679,6 @@ class Combat:
                         continue
                     speed = ship.speed + Combat.phase_mode(
                         game, owner, pos, Combat.translateShipAbrToName(unitType)).get("speed", 0)
-                    speed += Combat.solitary_hunter_bonus(game, pos, owner)
                     if (speed, owner) not in ships:
                         ships.append((speed, owner))
                     if len(ship.missile) > 0:
@@ -2865,7 +2863,7 @@ class Combat:
                 playerObj = game.getPlayerObjectFromColor(nextOwner)
                 msg = f"{playerObj['player_name']}, it is your turn to roll your ships with {initiative}. "
                 if Combat.solitary_hunter_bonus(game, pos, nextOwner):
-                    msg += "Solitary Hunter: +1 Initiative and +1 to Hit while this is your only ship. "
+                    msg += "Solitary Hunter: +1 to Hit while this is your only ship. "
 
                 if spine_modes:
                     bonuses = {bonus for _ship, _gun, bonus in spine_options}
@@ -2933,8 +2931,6 @@ class Combat:
         game.removeCertainRetreatingUnits((int(speed), colorOrAI), pos)
         tile_map = game.gamestate["board"]
         player_ships = tile_map[pos]["player_ships"][:]
-        # fixed before any ship leaves, or the last Hegemony ship gains +1 and stays behind
-        solitary = Combat.solitary_hunter_bonus(game, pos, colorOrAI)
         player = game.get_player_from_color(colorOrAI)
         queen = FactionData.has(game.gamestate["players"].get(player), "queen")  # the Queen retreats like a ship
         for ship in player_ships:
@@ -2944,7 +2940,6 @@ class Combat:
                 shipM = PlayerShip(game.gamestate["players"][player], shiptype, pos)
                 if (shipM.speed + Combat.phase_mode(
                         game, colorOrAI, pos, Combat.translateShipAbrToName(shiptype)).get("speed", 0)
-                        + solitary
                         == int(speed)):
                     game.move_unit(ship, pos, destination)
         if playerObj is None:
