@@ -256,18 +256,12 @@ class PlayerCommands(commands.GroupCog, name="player"):
         game = GamestateHelper(interaction.channel)
         player = game.get_player(interaction.user.id,interaction)
         await interaction.response.defer(thinking=False)
-        if player.get("passed") or not player.get("upgradeActionActive"):
-            player["upgradeActionActive"] = True
-            player["upgradeActivationsUsed"] = 0
-            player["upgradeActionCharged"] = False
-            player.pop("reactUpgradeNeedsStarbase", None)
-            if not player.get("passed") and FactionData.has(player, "pirate_lord"):
-                player["pirateLordAvailable"] = True
-            game.update()
+        is_new_action = bool(player.get("passed") or not player.get("upgradeActionActive"))
         # Mobile Monasteries: a react also gets the Starbase-only bonus activation, as on the button path
         actions = (1 + FactionData.starbase_react_bonus(player) if player.get("passed")
                    else FactionData.action_apt(player, "upgrade"))
-        await UpgradeButtons.startUpgrade(game, player, interaction, False, "dummy", str(actions))
+        await UpgradeButtons.startUpgrade(game, player, interaction, False, "dummy", str(actions),
+                                          is_new_action=is_new_action)
 
     @app_commands.command(name="ship_parts", description="Show or change your ship parts for free")
     @app_commands.choices(ship=ship_choices)
@@ -367,6 +361,9 @@ class PlayerCommands(commands.GroupCog, name="player"):
         game = GamestateHelper(interaction.channel)
         player = game.get_player(interaction.user.id,interaction)
         await interaction.response.defer(thinking=False)
+        player.pop("actionFinished", None)
+        player["pulsarMove"] = True
+        game.update()
         await MoveButtons.startMove(game, player, interaction, "startMove_8", False)
 
     @app_commands.command(name="break_relations")
