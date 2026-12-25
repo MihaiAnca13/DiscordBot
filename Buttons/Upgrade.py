@@ -30,6 +30,8 @@ def starbase_only_react(player, actions, mode):
 def upgrade_activation_limit(player):
     if player.get("pulsarUpgrade"):
         return 1
+    if "upgradeActionLimit" in player:
+        return player["upgradeActionLimit"]
     if player.get("passed"):
         return 1 + FactionData.starbase_react_bonus(player)
     return FactionData.action_apt(player, "upgrade")
@@ -134,7 +136,7 @@ class UpgradeButtons:
 
     @staticmethod
     async def startUpgrade(game: GamestateHelper, player, interaction: discord.Interaction,
-                           button: bool, discTileUpgrade: str, action:str):
+                           button: bool, discTileUpgrade: str, action:str, is_new_action: bool = False):
         drawing = DrawHelper(game.gamestate)
         image = await asyncio.to_thread(drawing.player_area, player)
         view = View()
@@ -145,7 +147,13 @@ class UpgradeButtons:
             actions = "1"
         if action != "dum":
             actions = action
-        if (button or player.get("pulsarUpgrade")) and discTileUpgrade == "dummy" and action == "dum":
+        if discTileUpgrade == "dummy" and (is_new_action or (
+                (button or player.get("pulsarUpgrade")) and action == "dum")):
+            player.pop("upgradeActionLimit", None)
+            if is_new_action:
+                player.pop("actionFinished", None)
+                player.pop("pulsarUpgrade", None)
+                player["upgradeActionLimit"] = int(actions)
             player["upgradeActionActive"] = True
             player["upgradeActivationsUsed"] = 0
             player["upgradeActionCharged"] = bool(player.get("pulsarUpgrade"))

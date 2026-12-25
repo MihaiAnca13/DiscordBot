@@ -799,7 +799,7 @@ class TurnButtons:
             player_helper.stats.pop("phaseSwappedThisAction", None)
         for key in ("midasBoost", "gnatsBuild", "infinitePossibilitiesUsed", "battleFocusUsed",
                     "armadaBuiltClasses", "armadaMoves", "adaptiveUndo", "upgradeUndo", "infiniteUpgradeReturn", "infiniteUpgradeAvailable",
-                    "researchUpgrade", "researchOwed", "freeTechOffer", "exploreFinishMessage"):
+                    "researchUpgrade", "researchOwed", "freeTechOffer", "exploreFinishMessage", "upgradeActionLimit"):
             player_helper.stats.pop(key, None)
         game.update_player(player_helper)
         await TurnButtons.checkTraitor(game, player, interaction, player_helper)
