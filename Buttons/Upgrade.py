@@ -28,6 +28,8 @@ def starbase_only_react(player, actions, mode):
 
 
 def upgrade_activation_limit(player):
+    if player.get("pulsarUpgrade"):
+        return 1
     if player.get("passed"):
         return 1 + FactionData.starbase_react_bonus(player)
     return FactionData.action_apt(player, "upgrade")
@@ -143,11 +145,12 @@ class UpgradeButtons:
             actions = "1"
         if action != "dum":
             actions = action
-        if button and discTileUpgrade == "dummy" and action == "dum":
+        if (button or player.get("pulsarUpgrade")) and discTileUpgrade == "dummy" and action == "dum":
             player["upgradeActionActive"] = True
             player["upgradeActivationsUsed"] = 0
-            player["upgradeActionCharged"] = False
+            player["upgradeActionCharged"] = bool(player.get("pulsarUpgrade"))
             player.pop("reactUpgradeNeedsStarbase", None)
+            player.pop("battleFocusUsed", None)
             game.update()
         if button and (one_per_class(player) or FactionData.has(player, "armada_orders")):
             player["battleFocusUsed"] = []

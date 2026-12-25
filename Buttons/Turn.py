@@ -776,6 +776,7 @@ class TurnButtons:
                                            " Science for this research before finishing the action.")
             return
         player_helper.stats.pop("pulsarBuild", None)
+        player_helper.stats.pop("pulsarUpgrade", None)
         if interaction.message is not None:
             try:
                 await interaction.message.delete()
