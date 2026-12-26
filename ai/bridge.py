@@ -153,11 +153,11 @@ def _blueprints(player, templates, community):
             ship = "orb"
         parts = player[f"{ship}_parts"]
         base, total = _stats(player, ship, parts)
-        slots = [part_name(p) for p in parts]
-        printed = [part_name(p) for p in player.get(f"old_{ship}_parts", parts)]  # saved at the first upgrade
+        slots = [part_name(p) for p in parts if p != "mus"]  # the Muon Source sits outside the grid
+        printed = [part_name(p) for p in player.get(f"old_{ship}_parts", parts) if p != "mus"]  # saved at the first upgrade
         blueprints.append({**templates[len(blueprints)], "slots": slots + ["None"] * (8 - len(slots)),
                            "printed": printed + ["None"] * (8 - len(printed)),
-                           "capacity": len(slots), "community": community, "base_stats": base,
+                           "capacity": len(slots), "community": community, "muon": "mus" in parts, "base_stats": base,
                            "total_stats": total})
     return blueprints
 
@@ -244,7 +244,7 @@ def _sector(gamestate, tile, position):
             "shrines": sum(1 << bit for bit, kind in enumerate(("money", "science", "material", "neutral"))
                            if f"{kind}_shrine" in tile),
             "orbital_built": "orb" in ships, "monolith_built": "mon" in ships,
-            "player_warp_portal_vp": tile.get("warpPoint", 0)}
+            "player_warp_portal_vp": tile.get("warpPoint", 0) + tile.get("warpDisc", 0)}
 
 
 def export_state(gamestate, template):
@@ -296,11 +296,15 @@ def export_state(gamestate, template):
     if gamestate.get("turnsInPassingOrder") and gamestate.get("turn_order"):
         order = [names[n] for n in gamestate["turn_order"]]
     s["turn_order"] = order + [255] * (6 - len(order))
+    # the bot does not store the Galactic Events option; its Sectors are in the game only with it
+    events = {"295", "393", "394", "395", "396", "397", "398", "399", "supernovaExploded"}
+    tiles = {t["sector"] for t in gamestate["board"].values()}.union(
+        *(gamestate.get(f"tile_{kind}_{ring}00", []) for kind in ("deck", "discard_deck") for ring in (2, 3)))
     options = {"hyperlanes": bool(gamestate.get("5playerhyperlane")),
                "rift_cannon": bool(gamestate.get("rift_cannon", True)),
                "community_parts": bool(gamestate.get("community_parts")),
                "community_rep_mod": bool(gamestate.get("community_rep_mod")),
-               "galactic_events": bool(gamestate.get("galactic_events")),
+               "galactic_events": bool(events & tiles),
                "pass_turn_order": bool(gamestate.get("turnsInPassingOrder"))}
     s["options"] = state["setup_config"]["options"] = options
     for kind, field in (("grd", "guardian"), ("anc", "ancient"), ("gcds", "gcds")):
@@ -340,6 +344,7 @@ def view(state):
                                        if p[f"researched_techs_{track}"] >> (i + 1) & 1)
                for track in ("military", "grid", "nano")},
             **{ship: {"parts": sorted(p["blueprints"][i]["slots"][:p["blueprints"][i]["capacity"]]),
+                      "muon": p["blueprints"][i]["muon"],
                       **p["blueprints"][i]["total_stats"]} for i, ship in enumerate(SHIPS)},
             # which slot of a kind holds a tile does not matter
             "reputation": sorted((slot["kind"], slot["holds_ambassador"], slot["rep_value"])
@@ -433,6 +438,8 @@ def to_presses(name, gamestate, context):
     kept for the whole C++ action chain: the open build system, the move number, the explored tile.
     """
     seat = gamestate["players"][str(context["seat"] + 1)]
+    if context.get("system") and name.startswith(("COLONY_SHIP", "TRADE_", "DIPLOMACY_", "MINOR_")):
+        yield from close_build(context)  # queued ships are neither on the board nor paid for until now
     if name in ("PASS",):
         yield "passForRound"
     elif name.startswith("PULSAR_"):  # PULSAR_<sector>_<BUILD|MOVE|UPGRADE>
@@ -464,6 +471,7 @@ def to_presses(name, gamestate, context):
         if context.get("system") != position:
             if context.get("system"):
                 yield from close_build(context)
+            if context.pop("built", False):
                 yield "startBuild2_deleteMsg"
             yield f"buildIn_{position}"
             context["system"] = position
@@ -478,6 +486,8 @@ def to_presses(name, gamestate, context):
         new = "empty" if part == "REMOVE" else next(
             k for k, v in BOT_PARTS.items() if k != "empty" and norm(v["name"]) == norm(part))
         yield rf"upgradeShip_\d+_{ship}_[a-z]+(_partsShown)?"
+        if part == "Muon Source":
+            return  # outside the grid: choosing the ship installs it
         yield rf"selectOldPart_\d+_{ship}_{old}_[a-z]+_{slot}(_partsShown)?"
         optional = "?" if context.get("discovery") else ""  # a Discovery part installs on slot selection
         yield optional + rf"chooseUpgrade_\d+_{ship}_{old}_{new}(mod)?_{slot}_[a-z]+"
@@ -540,6 +550,7 @@ def close_build(context):
     yield r"spendMaterial_.*"
     yield r"finishSpendForBuild_.*"
     context.pop("system")
+    context["built"] = True
 
 
 def tech_button(name, track):

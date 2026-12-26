@@ -259,6 +259,22 @@ def patch_bot_bugs():
             return (*tied[0], False)
         return ordered(game, pos, repeat)
 
+    async def eliminate(game, player, interaction, player_helper, delete):
+        """Bot bug: an eliminated player keeps the first-player marker, and so takes the next round's turn."""
+        await eliminate_player(game, player, interaction, player_helper, delete)
+        heir = next(iter(game.gamestate.get("pass_order") or []), None)
+        if player.get("firstPlayer") and heir:
+            for seat in game.gamestate["players"].values():
+                seat["firstPlayer"] = seat["player_name"] == heir
+            game.update()
+
+    async def offer_disc(game, channel, pos, colors, message):
+        """Bot bug: combat offers a disc on a Black Hole, which its Influence action excludes."""
+        if "bh" not in game.gamestate["board"][pos].get("type", ""):
+            await offer_influence(game, channel, pos, colors, message)
+
+    offer_influence, InfluenceButtons.offerInfluenceDisc = InfluenceButtons.offerInfluenceDisc, staticmethod(offer_disc)
+    eliminate_player, InfluenceButtons.eliminatePlayer = InfluenceButtons.eliminatePlayer, staticmethod(eliminate)
     ordered, Combat.nextInitiative = Combat.nextInitiative, staticmethod(next_initiative)
     TurnButtons.tradeAtRatio = staticmethod(trade_at_ratio)
     original, Properties.load = Properties.load, load
@@ -408,9 +424,10 @@ class Game:
                 # Random players would go bankrupt in round one: pass while there is still money for upkeep.
                 if player.stats["money"] + player.money_income() - player.upkeepCosts() < 3 and self.rng.random() < 0.9:
                     action, name = passing
-            done += not name.startswith(("REACTION_", "TRADE_", "COLONY_", "DIPLOMACY_", "MINOR_", "PULSAR_", "BLACK_HOLE")) and name not in ("RESEARCH", "BUILD", "UPGRADE",
-                                                                     "INFLUENCE", "EXPLORE", "MOVE")
-            context["free"] = context.get("free") or name.startswith("PULSAR_")
+            verbs = ("RESEARCH", "BUILD", "UPGRADE", "INFLUENCE", "EXPLORE", "MOVE")
+            done += not name.startswith(("REACTION_", "TRADE_", "COLONY_", "DIPLOMACY_", "MINOR_", "PULSAR_",
+                                         "BLACK_HOLE")) and name not in verbs
+            context["free"] = name.startswith("PULSAR_") or (context.get("free") and name not in verbs)
             if name.startswith("EXPLORE_ZONE"):
                 self.explore_draw(action, name, legal, context)
             elif name.startswith("EXPLORE_") and name != "EXPLORE_STOP" and context.get("sector"):
@@ -434,6 +451,9 @@ class Game:
                 break
             if after["current_player"] != seat or after["current_phase"] != "action":
                 break
+            # with everyone else eliminated the same player is next: the turn menu marks the end of the Action
+            if done and not context["free"] and any(n == "PASS" for _, n in legal["actions"]):
+                break
         self.finish_action(seat, context)
         if self.engine.ask("dump")["state"]["current_phase"] != "action":
             self.upkeep()
@@ -453,7 +473,8 @@ class Game:
         destination = self.position(state, unit)
         if destination != origin:  # a there-and-back activation is no move to the bot
             context["moves"] = context.get("moves", 0) + 1
-            for pattern in bridge.move_presses(context["moves"], origin, destination,
+            # the bot numbers a Pulsar's move 8: it spends no activation
+            for pattern in bridge.move_presses(8 if context.get("free") else context["moves"], origin, destination,
                                                state["unit_registry"][unit]["type"]):
                 self.table.press(pattern, context["seat"])
 
@@ -540,8 +561,11 @@ class Game:
             cxx = {bridge.wormholes(int(sector), int(n.rsplit("_", 1)[1]))
                    for _, n in legal["actions"] if n.startswith("EXPLORE_ROT_")}
             self.legal_set("explore rotations (wormhole masks)", set(offered), cxx)
-            mask = bridge.wormholes(int(sector), int(name.rsplit("_", 1)[1]))
-            self.table.press(f"placeTile_{position}_{sector}_{offered[mask]}", seat)
+            rotation = int(name.rsplit("_", 1)[1])
+            chosen = offered[bridge.wormholes(int(sector), rotation)]
+            if sector in ("295", "395"):  # every rotation has the same edges, but the Subsectors turn with it
+                chosen = bridge.orientation_of(rotation)
+            self.table.press(f"placeTile_{position}_{sector}_{chosen}", seat)
         elif name == "EXPLORE_CLAIM_YES":
             self.table.press(f"addInfluenceFinish_{position}", seat)
         elif name == "EXPLORE_CLAIM_NO":
@@ -555,11 +579,12 @@ class Game:
             self.table.press("saveDiscoveryPart", seat)
         elif name != "EXPLORE_PLACE":
             raise Stop("uncovered", name)
+        bag = self.engine.ask("dump")["state"]["discovery_bag"]
         self.apply(action, name)
         if name == "EXPLORE_DISCOVERY_REWARD":
             self.take_granted_tech(seat)
         if name.startswith("EXPLORE_ROT_"):
-            self.face_down_tiles_back_to_bag()
+            self.face_down_tiles_back_to_bag(bag)
 
     def take_granted_tech(self, seat):
         """C++ picks the Ancient Tech itself; press the matching choice if the bot asks."""
@@ -569,14 +594,14 @@ class Game:
             for name in set(cxx[f"{track}_tech"]) - set(bot[f"{track}_tech"]):
                 self.table.press(bridge.tech_button(name, track), seat)
 
-    def face_down_tiles_back_to_bag(self):
-        """C++ picks a sector's Discovery Tile at placement, the bot when claimed: hand it back."""
+    def face_down_tiles_back_to_bag(self, bag):
+        """C++ picks a sector's Discovery Tile at placement, the bot when claimed: restore the bag."""
         state = self.engine.ask("dump")
         placed = [s for row in state["state"]["galaxy"] for s in row if s["sector_id"] and s["discovery_tile"]]
         for sector in placed:
-            state["state"]["discovery_bag"].append(sector["discovery_tile"])
             sector["discovery_tile"] = 0
-        if placed:
+        if placed:  # a Nebula takes two tiles, skipping some: putting them back one by one reorders the bag
+            state["state"]["discovery_bag"] = bag
             self.engine.ask("load", state=state)
 
     def finish_action(self, seat, context):
@@ -626,8 +651,10 @@ class Game:
         # Walk C++ through upkeep first (bankruptcies are settled on both), then redo it with the bot's tech draws.
         applied, later = self.walk_upkeep()
         Luck.events.clear()
+        # the bot checks Supernovas in board order, C++ by Sector number
+        exploding = [t["sector"] for t in self.table.gamestate()["board"].values() if t.get("type") == "supernova"]
         self.table.press("runUpkeep", legal["player"])
-        supernova = Luck.events[:]
+        supernova = {sector: Luck.events[2 * i:2 * i + 2] for i, sector in enumerate(exploding)}
         if self.table.gamestate().get("roundNum", 1) == rounds:
             gamestate = self.table.gamestate()
             raise Stop("diff", "upkeep blocked by the bot",
@@ -644,9 +671,8 @@ class Game:
         state["state"]["tech_bag"] = bag + bits[::-1]  # C++ draws from the back
         self.engine.ask("load", state=state)
         for action, name in applied:
-            if name == "SUPERNOVA_ROLL":  # shortcut: two Supernovas are rolled in board order, not 397 first
-                action, supernova = 6 * (supernova[0] - 1) + supernova[1] - 1, supernova[2:]
             self.apply(action, name)
+        self.supernovas(supernova)
         self.counts["upkeep"] += 1
         if self.engine.ask("legal")["terminal"]:
             self.compare(ignore=("current_player", "phase"))
@@ -654,6 +680,23 @@ class Game:
             raise Stop("end", "both games reached the end with equal scores")
         self.compare()
         self.compare_scores()
+
+    def supernovas(self, dice):
+        """C++ rolls Supernovas last: give it the bot's dice, then place the cubes of an exploded Sector."""
+        while self.engine.ask("dump")["state"]["current_phase"] != "action":
+            legal = self.engine.ask("legal")
+            if legal["terminal"]:
+                return
+            if legal["chance"]:
+                placed = {s["sector_id"] for row in self.engine.ask("dump")["state"]["galaxy"] for s in row}
+                first, second = dice.pop(next(s for s in ("397", "398") if s in dice and int(s) in placed))
+                self.apply(6 * (first - 1) + second - 1, "SUPERNOVA_ROLL")
+                self.counts["events"] += 1
+                continue
+            action, name = self.rng.choice(legal["actions"])
+            for pattern in bridge.to_presses(name, self.table.gamestate(), {"seat": legal["player"]}):
+                self.table.press(pattern, legal["player"])
+            self.apply(action, name)
 
     def compare_scores(self):
         gamestate = self.table.gamestate()
@@ -684,10 +727,8 @@ class Game:
             legal = self.engine.ask("legal")
             if legal["terminal"]:
                 break
-            if legal["chance"]:  # a Supernova; upkeep() swaps in the bot's dice
-                applied.append((0, "SUPERNOVA_ROLL"))
-                self.engine.ask("apply", id=0)
-                continue
+            if legal["chance"]:  # the Supernovas come last and take the bot's dice
+                break
             seat = legal["player"]
             names = {name: action for action, name in legal["actions"]}
             done = next((n for n in ("UPKEEP_COLONY_DONE", "UPKEEP_PAY_DONE") if n in names), None)
@@ -699,10 +740,11 @@ class Game:
                 name = done
             else:
                 name = self.rng.choice(sorted(names))
-                if name.startswith("RETURN_CUBE"):
+                # the bot asks for a track at once when a disc comes off, but only after upkeep for graveyard cubes
+                if name.startswith("RETURN_CUBE") and self.engine.ask("dump")["state"]["current_phase"] != "upkeep":
                     later.append((name, seat))
                 else:
-                    if not broke:
+                    if not broke and not name.startswith("RETURN_CUBE"):
                         raise Stop("diff", "solvency: C++ calls a player bankrupt, the bot does not", stats["money"],
                                    sorted(names))
                     for pattern in bridge.to_presses(name, self.table.gamestate(), {"seat": seat}):
@@ -813,10 +855,24 @@ class Fight:
 
     def complete_retreats(self):
         """The bot asks for the destination when the ships' turn comes round again; C++ took it up front."""
-        for (color, speed), destination in self.retreats.items():
-            prompt = next((p for p, _ in self.prompts(rf"finishRetreatingUnits_\d+_{color}_{speed}_{destination}")), None)
-            if prompt:
-                self.press_as(prompt, color)
+        for (color, speed), (origin, destination) in list(self.retreats.items()):
+            for _ in range(8):
+                prompt = next((p for p, _ in self.prompts(
+                    rf"finishRetreatingUnits_{origin}_{color}_{speed}_{destination}")), None)
+                if prompt:
+                    self.press_as(prompt, color)
+                    del self.retreats[color, speed]
+                    break
+                # C++ has moved the ships: ships without weapons still stand between the bot and that turn
+                combat = self.engine.ask("dump")["state"]["combat_state"]
+                waiting = combat["retreating_players"][:combat["retreating_group_count"]]
+                roll = next(self.prompts(rf"rollDice_{origin}_[a-z]+_\d+_deleteMsg(_spine\w+)?"), None)
+                if not roll or bridge.seat_of(self.table.gamestate(), color) in waiting:
+                    break
+                dice = sum(map(len, Luck.dice.values()))
+                self.press_as(re.escape(roll[0]), roll[0].split("_")[2])
+                if sum(map(len, Luck.dice.values())) != dice:
+                    raise Stop("diff", "combat battle order", roll[0], f"{color} to leave {origin}")
 
     def compare_ships(self):
         self.keep_rift_dice()
@@ -851,6 +907,25 @@ class Fight:
         """Press for a colour; the AI's buttons are pressed by any player."""
         seat = 0 if color == "ai" else bridge.seat_of(self.table.gamestate(), color)
         self.table.press(pattern, seat)
+
+    def pass_unarmed(self, state, combat, color):
+        """The bot asks ships without weapons to roll before it moves on; C++ skips them.
+
+        Returns the bot's initiative for the ships C++ is asking about."""
+        position = self.position(state, combat["active_sector_id"])
+        helper = GamestateHelper(None, self.table.game_id)
+        ship = bridge.SHIP_ABBREVIATIONS[combat["active_ship_type"]]
+        ships = helper.gamestate["board"][position]["player_ships"]
+        speed = next((s for s, kind, _ in Combat.getCombatantShipsBySpeed(helper, color, ships, position)
+                      if kind == ship and not 90 < s < 1000), None)
+        for _ in range(8):  # newest first: stale buttons of earlier turns stay on screen
+            prompt = next(self.prompts(rf"rollDice_{position}_[a-z]+_\d+_deleteMsg(_spine\w+)?"), None)
+            if not prompt or prompt[0].split("_")[2:4] == [color, str(speed)]:
+                break
+            self.press_as(re.escape(prompt[0]), prompt[0].split("_")[2])
+            if any(Luck.dice.values()):
+                raise Stop("diff", "combat battle order", prompt[0], f"{color} {ship} to act")
+        return speed
 
     def roll(self, state, combat, actions):
         shooter = self.color(combat["pending_target_group_player"])
@@ -928,14 +1003,15 @@ class Fight:
         if "COMBAT_ATTACK" in names:
             retreats = [n for n in names if n.startswith("COMBAT_RETREAT_TO_")]
             color = self.color(combat["pending_player"])
-            prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_\d+_{color}_\d+")), None)
+            speed = self.pass_unarmed(state, combat, color) if retreats else None
+            prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_\d+_{color}_{speed}")), None)
             if retreats and rng.random() < 0.15:
                 if not prompt:
                     raise Stop("diff", "combat: bot offers no retreat", None, f"{color} {retreats}")
                 destination = bridge.position_of(*rng.choice(retreats).split("_")[3:])
                 name = "COMBAT_RETREAT_TO_%d_%d" % bridge.POSITIONS[destination]
                 self.press_as(prompt, color)
-                self.retreats[color, prompt.split("_")[3]] = destination
+                self.retreats[color, prompt.split("_")[3]] = prompt.split("_")[1], destination
                 return self.apply(actions, name)
             return self.apply(actions, "COMBAT_ATTACK")
         if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss
