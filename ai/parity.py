@@ -1,0 +1,1398 @@
+"""Play the same random games on the C++ engine and the bot and report the first difference in each.
+
+    python -m ai.parity --games 20 --seed 1 --jobs 8 --actions explore,research,build,upgrade,influence,move
+
+`pass` (with upkeep) is a family like the others; trade and colony are the bonus actions.
+"""
+import argparse
+import asyncio
+import copy
+import json
+import multiprocessing
+import random
+import re
+import tempfile
+import traceback
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+import discord
+
+import Buttons.Move
+import Buttons.Reputation
+import config
+import helpers.CombatHelper
+import helpers.DrawHelper
+import helpers.GamestateHelper
+import setup.GameInit
+from ai import bridge
+from Buttons.Draft import DraftButtons
+from Buttons.Influence import InfluenceButtons
+from Buttons.PreGame import PreGameButtons
+from helpers.CombatHelper import Combat
+from helpers.DrawHelper import DrawHelper
+from helpers.GamestateHelper import GamestateHelper
+from Buttons.DiplomaticRelations import DiplomaticRelationsButtons
+from Buttons.Turn import TurnButtons
+from helpers.DrawHelper import load_properties
+from jproperties import Properties
+from helpers import FactionData
+from helpers.PlayerHelper import PlayerHelper
+from helpers.ShipHelper import ship_damage_slots
+from listeners.ButtonListener import ButtonListener
+from setup.GameInit import GameInit
+from tests.fakes import FakeChannel, FakeImage, FakeInteraction
+
+DIE_COLOURS = {"orange": 1, "blue": 2, "red": 3, "pink": 4}  # anything else is an ion die (0)
+CUBES = {"MONEY": "money", "SCIENCE": "science", "MATERIALS": "material", "ANY": "neutral", "ORBITAL": "orbital"}
+STAGE_PARTS = ("ioc", "plc", "anc", "socan", "rican", "elc", "poc", "glc", "gas", "phs", "hul", "imh", "flm", "plm",
+               "iom", "som", "anm")
+FAMILIES = ("explore", "research", "build", "upgrade", "influence", "move", "pass", "trade", "colony", "diplomacy", "events")
+
+class Stop(Exception):
+    """Ends one game: kind is 'diff', 'uncovered' or 'error'."""
+
+    def __init__(self, kind, field, bot=None, cxx=None):
+        super().__init__(f"{kind} {field}: bot={bot!r} c++={cxx!r}")
+        self.kind, self.field, self.bot, self.cxx = kind, field, bot, cxx
+
+
+def quiet_rendering():
+    """Image composing is slow and irrelevant here; nothing but pictures is patched out."""
+    for name in list(vars(DrawHelper)):
+        if name.startswith(("show_", "display_", "board_tile", "base_tile", "availableParts", "mergeLocations",
+                            "faction_portrait", "player_area")):
+            setattr(DrawHelper, name, staticmethod(lambda *a, **k: None))
+    DrawHelper.base_tile_image_with_rotation_in_context = lambda *a, **k: FakeImage()
+    helpers.DrawHelper.Image = type("Images", (), {"new": staticmethod(lambda *a, **k: FakeImage())})
+
+    async def nothing(*args, **kwargs):
+        return None
+    GamestateHelper.showUpdate = nothing
+    discord.ui.View.from_message = lambda message, **k: message.view  # fake messages carry no components
+    GamestateHelper.saveEndRound = lambda *a, **k: None  # writes into the repo
+    record_luck()
+
+
+class Luck:
+    """The bot's dice and reputation draws, so that C++ can be given the same ones."""
+    face = None
+    dice = {}  # C++ die colour -> faces in roll order
+    bag = []  # the shuffled reputation bag of the latest draw
+    events = []  # Black Hole and Supernova dice, in roll order
+
+
+def record_luck():
+    def randint(low, high):
+        Luck.face = random.randint(low, high)
+        return Luck.face
+
+    def shuffle(items):
+        random.shuffle(items)
+        Luck.bag = items[:]
+
+    def proxy(**replaced):
+        return type("Random", (), {"__getattr__": lambda self, name: getattr(random, name),
+                                   **{k: staticmethod(v) for k, v in replaced.items()}})()
+
+    def event_die(low, high):
+        Luck.events.append(random.randint(low, high))
+        return Luck.events[-1]
+
+    Buttons.Move.random = proxy(randint=event_die)
+    helpers.GamestateHelper.random = proxy(randint=event_die)
+    colour_name = Combat.translateColorToName
+
+    def name_and_record(die):  # called once, right after each die is rolled
+        if Luck.face is not None:
+            Luck.dice.setdefault(DIE_COLOURS.get(die, 0), []).append(Luck.face)
+            Luck.face = None
+        return colour_name(die)
+
+    helpers.CombatHelper.random = proxy(randint=randint)
+    Buttons.Reputation.random = proxy(shuffle=shuffle)
+    Combat.translateColorToName = staticmethod(name_and_record)
+
+
+async def settle(coro):
+    result = await coro
+    while tasks := asyncio.all_tasks() - {asyncio.current_task()}:
+        await asyncio.gather(*tasks)
+    return result
+
+
+class Table:
+    """One headless bot game."""
+
+    def __init__(self, folder, number, factions, options):
+        config.gamestate_path, config.game_number = folder, number
+        setup.GameInit.update_game_number = lambda: None
+        ai = next((o.removeprefix("ai_") for o in options if o.startswith("ai_")), "def")
+        GameInit("Parity", [[i, f"<@{i}>"] for i in range(1, 5)], ai, "rift_off" not in options,
+                 "no_pass_order" not in options, "community_parts" in options, "community_rep_mod" in options,
+                 community_factions=False).create_game()
+        self.game_id = f"aeb{number}"
+        self.channel = FakeChannel(f"{self.game_id}-actions")
+        self.clock = datetime.now(timezone.utc)
+        self.loop = asyncio.new_event_loop()
+        self.log = []
+        self.tolerated = Counter()  # bot UI gaps worked around so the game can go on
+        game = GamestateHelper(None, self.game_id)
+        game.setup_techs_and_outer_rim(4, "galactic_events" in options, "hyperlanes" in options)
+        self.run(DraftButtons.generalSetup(self.interaction(1), game, [1, 2, 3, 4], factions))
+        self.run(GamestateHelper(None, self.game_id).updateNamesAndOutRimTiles(self.interaction(1)))
+        self.pre_game()
+
+    def pre_game(self):
+        """Some factions choose something before turn one: take the first option each time."""
+        if "activePlayerColor" in self.gamestate():
+            return
+        self.run(PreGameButtons.startPreGame(GamestateHelper(None, self.game_id), self.interaction(1), [1, 2, 3, 4]))
+        for _ in range(20):
+            if "activePlayerColor" in self.gamestate():
+                return
+            custom_id, message = next((c, m) for c, m in self.offered() if c.startswith("FCID"))
+            color = custom_id[4:].split("_")[0]
+            seat = bridge.seat_of(self.gamestate(), color)
+            self.log.append(custom_id)
+            self.run(ButtonListener(None).resolveButton(self.interaction(seat + 1, custom_id, message)))
+        raise Stop("uncovered", "pre-game choices did not finish", self.log[-4:])
+
+    def run(self, coro):
+        return self.loop.run_until_complete(settle(coro))
+
+    def interaction(self, seat, custom_id=None, message=None):
+        inter = FakeInteraction(self.channel, custom_id, seat, [self.game_id], message)
+        inter.followup = self.channel  # followups carry buttons too
+        self.clock += timedelta(seconds=10)  # the double-press guard looks at the click time
+        inter.created_at = self.clock
+        return inter
+
+    def gamestate(self):
+        return GamestateHelper(None, self.game_id).gamestate
+
+    def offered(self):
+        """(custom_id, message) of every live button, newest message first."""
+        posts = [(message, kwargs, channel) for channel in [self.channel, *self.channel.threads]
+                 for (_, kwargs), message in zip(channel.sent, channel.messages)]
+        for message, kwargs, channel in sorted(posts, key=lambda post: -post[0].id):
+            if message.id in channel.deleted:
+                continue
+            view = getattr(message, "edited", {}).get("view", kwargs.get("view"))
+            message.view = view
+            for button in getattr(view, "children", []):
+                if not button.disabled and button.custom_id:
+                    yield button.custom_id, message
+
+    def find(self, pattern, color):
+        for custom_id, message in self.offered():
+            owner = re.match(r"FCID([a-z]+)_", custom_id)
+            if owner and owner[1] != color:
+                continue
+            if re.fullmatch(pattern, custom_id[owner.end() if owner else 0:]):
+                return custom_id, message
+        return None
+
+    def press(self, pattern, seat):
+        optional = pattern.startswith("?")
+        pattern = pattern.removeprefix("?")
+        color = self.gamestate()["players"][str(seat + 1)]["color"]
+        if pattern.startswith("!"):
+            found = (f"FCID{color}_{pattern[1:]}", None)
+        else:
+            found = self.find(pattern, color)
+        if not found and pattern == "addInfluenceStart":
+            # the button is only shown if a sector was eligible when the action began
+            self.tolerated["no Add Influence button after removing a disc"] += 1
+            found = (f"FCID{color}_{pattern}", self.channel.messages[-1])
+        if not found and pattern.startswith(r"upgradeShip_\d+_") and self.gamestate()["players"][str(seat + 1)].get("passed"):
+            # Upgrade.py:464 shows a passed player no ship buttons, even after a free removal
+            self.tolerated["no ship button after a free removal in a reaction"] += 1
+            ship = pattern.split("_")[2]
+            found = (f"FCID{color}_upgradeShip_1_{ship}_dummy", self.channel.messages[-1])
+        if not found:
+            if optional:
+                return False
+            offered = sorted({c.split("_", 1)[-1] for c, _ in list(self.offered())[:25]})
+            raise Stop("diff", "bot does not offer " + re.sub(r"\d+", "#", pattern), offered[:12], pattern)
+        custom_id, message = found
+        self.log.append(custom_id)
+        inter = self.interaction(seat + 1, custom_id, message)
+        if message is not None and message.channel is not None:
+            inter.channel = inter.followup = message.channel
+        self.run(ButtonListener(None).resolveButton(inter))
+        return True
+
+
+def patch_bot_bugs():
+    """In memory only: match the bot-fix branch, and let the bot do C++'s free-standing trades."""
+    async def trade_at_ratio(game, player, player_helper, interaction, button_id):
+        _, source, target = button_id.split("_")[:3]
+        price = FactionData.trade_value(player, source)
+        # The bot trades money only while paying for a Build or Research (at money_trade_ratio), never
+        # on its own, so C++'s money trades are emulated here with the rate those paths use.
+        if price > player[source]:
+            return
+        player_helper.adjust_resource(source, -price)
+        player_helper.adjust_resource(
+            target, FactionData.of(player).get("money_trade_ratio", 1) if source == "money" else 1)
+        game.update_player(player_helper)
+
+    def load(self, file, *args, **kwargs):
+        original(self, file, *args, **kwargs)
+        if "tileAdjacencies_" in file.name:  # the 4p/5p tables drop neighbours of 616-622, shifting the edges
+            full = Properties()
+            with open("data/tileAdjacencies.properties", "rb") as complete:
+                original(full, complete)
+            for position in ("513", *map(str, range(616, 623))):  # "x" is an off-map edge
+                self[position] = ",".join(n if n in self else "x" for n in full[position].data.split(","))
+
+    def next_initiative(game, pos, repeat=False):
+        """Bot bug: once the current ships have retreated, the other side's same initiative is skipped."""
+        tile = game.gamestate["board"][pos]
+        speed, roller = tile.get("currentSpeed"), tile.get("currentRoller")
+        attacker, defender = (Combat.sideOf(tile.get(side)) for side in ("attacker", "defender"))
+        pairs = Combat.getBothCombatantShipsBySpeed(game, defender, attacker, tile["player_ships"], pos)
+        tied = [pair for pair in pairs if pair[0] == speed and pair[1] in attacker]
+        if not repeat and tile.get("firstShotPhase") is None and roller in defender and tied \
+                and (speed, roller) not in pairs:
+            return (*tied[0], False)
+        return ordered(game, pos, repeat)
+
+    ordered, Combat.nextInitiative = Combat.nextInitiative, staticmethod(next_initiative)
+    TurnButtons.tradeAtRatio = staticmethod(trade_at_ratio)
+    original, Properties.load = Properties.load, load
+
+
+def draw_factions(rng):
+    """Four official factions on four different boards."""
+    official = [key for key, f in bridge.FACTIONS.items() if f["name"] in bridge.SPECIES]
+    chosen = {}
+    for key in rng.sample(official, len(official)):
+        chosen.setdefault(bridge.BOARDS[bridge.SPECIES[bridge.FACTIONS[key]["name"]]], key)
+    return rng.sample(list(chosen.values()), 4)
+
+
+def score_sources(gamestate, seat):
+    """The bot's total, and what each source adds to it."""
+    def total(change=lambda player: None):
+        copied = copy.deepcopy(gamestate)
+        change(copied["players"][seat])
+        return DrawHelper(copied).get_public_points(copied["players"][seat], True)
+
+    def drop(kind):
+        return lambda player: player.update(
+            reputation_track=["mixed" if kind(tile) else tile for tile in player["reputation_track"]])
+
+    bot, removed = {"total": total()}, []
+    for source, change in (
+            ("ambassadors", drop(lambda tile: "-" in str(tile))),
+            ("reputation", drop(lambda tile: isinstance(tile, int))),
+            ("tech", lambda player: player.update(military_tech=[], grid_tech=[], nano_tech=[])),
+            ("discovery", lambda player: player.update(disc_tiles_for_points=0)),
+            ("traitor", lambda player: player.update(traitor=False))):
+        before = total(lambda player: [step(player) for step in removed])
+        removed.append(change)
+        bot[source] = before - total(lambda player: [step(player) for step in removed])
+    bot["board"] = bot["total"] - sum(value for source, value in bot.items() if source != "total")
+    return bot
+
+
+def family(name):
+    name = name.removeprefix("REACTION_")
+    for key in ("EXPLORE", "RESEARCH", "BUILD", "UPGRADE", "INFLUENCE", "MOVE", "PASS", "TRADE", "COLONY"):
+        if name.startswith(key):
+            return key.lower()
+    if name.startswith(("PULSAR_", "BLACK_HOLE")):
+        return "events"
+    if name.startswith(("RECLAIM", "RETURN_CUBE")):
+        return "influence"
+    if name.startswith("SHRINE_"):
+        return "research"
+    if name.startswith("GAIN_3"):
+        return "explore"
+    if name.startswith(("DIPLOMACY_PROPOSE", "DIPLOMACY_ACCEPT", "DIPLOMACY_DECLINE", "DIPLOMACY_PICK", "MINOR_")):
+        return "diplomacy"
+    return None
+
+
+def choose(actions, allowed, rng):
+    groups = {}
+    for action, name in actions:
+        key = family(name)
+        if key in allowed and "WARP" not in name:
+            groups.setdefault(key, []).append((action, name))
+    if not groups:
+        raise Stop("uncovered", "no legal action in the chosen families", None, [n for _, n in actions][:8])
+    weights = {"pass": 0.5, "trade": 0.3}
+    key = rng.choices(list(groups), [weights.get(k, 1) for k in groups])[0]
+    return rng.choice(groups[key])
+
+
+class Game:
+    def __init__(self, seed, allowed, folder, engine, options=()):
+        self.rng = random.Random(seed)
+        random.seed(seed)  # all of the bot's luck
+        factions = draw_factions(self.rng)
+        self.table = Table(folder, seed, factions, options)
+        self.engine, self.allowed = engine, allowed
+        self.counts = Counter()
+        self.moves, self.script = [], []
+        gamestate = self.table.gamestate()
+        species = [bridge.SPECIES[gamestate["players"][str(i)]["name"]] for i in range(1, 5)]
+        engine.ask("new", seed=seed, species=species)
+        self.template = engine.ask("dump")
+        self.factions = factions
+
+    def setup_differences(self):
+        """Printed starting values: C++'s own setup against the bot's."""
+        bot = bridge.view(bridge.export_state(self.table.gamestate(), self.template))["players"]
+        return bridge.differences(bot, bridge.view(self.template)["players"])
+
+    def scripted(self, actions):
+        """The first legal action matching the script's next entry: a regex, or ("to", position) for a move."""
+        step = self.script.pop(0)
+        for action, name in actions:
+            if isinstance(step, str) and re.fullmatch(step, name):
+                return action, name
+            if not isinstance(step, str) and name.startswith("MOVE_UNIT"):
+                saved = self.engine.ask("dump")
+                self.engine.ask("apply", id=action)
+                there = self.position(self.engine.ask("dump")["state"], int(name.split("_")[2]))
+                self.engine.ask("load", state=saved)
+                if there == step[1]:
+                    return action, name
+        raise Stop("diff", "scripted action not legal in C++", str(step), [n for _, n in actions][:12])
+
+    def start(self):
+        state = bridge.export_state(self.table.gamestate(), self.template)
+        self.dropped = len(self.table.gamestate()["discTiles"]) - len(state["state"]["discovery_bag"])
+        self.engine.ask("load", state=state)
+        self.compare()
+
+    def compare(self, ignore=()):
+        gamestate = self.table.gamestate()
+        bot = bridge.view(bridge.export_state(gamestate, self.template))
+        dump = self.engine.ask("dump")
+        if found := [d for d in bridge.differences(bot, bridge.view(dump)) if d[0] not in ignore]:
+            raise Stop("diff", *found[0])
+        # Order matters here: both draw from the back.
+        tiles = [1 << bridge.DISCOVERY[d] for d in gamestate["discTiles"]]
+        cxx = dump["state"]["discovery_bag"]
+        if tiles[self.dropped:] != cxx:
+            raise Stop("diff", "discovery_bag", len(tiles) - self.dropped, len(cxx))
+
+    def apply(self, action, name):
+        self.moves.append(name)
+        self.engine.ask("apply", id=action)
+
+    def legal_set(self, what, bot, cxx):
+        if bot != cxx:
+            raise Stop("diff", f"legal {what}", sorted(bot - cxx), sorted(cxx - bot))
+
+    def full_action(self):
+        legal = self.engine.ask("legal")
+        seat = legal["player"]
+        context = {"seat": seat,
+                   "discs": self.table.gamestate()["players"][str(seat + 1)]["influence_discs"]}
+        done = 0
+        while True:
+            # the bot offers no way to finish an Action before its first activation (Influence aside)
+            actions = [a for a in legal["actions"]
+                       if done or not a[1].endswith("_STOP") or a[1] == "INFLUENCE_STOP"]
+            if context.get("verb") and not done:  # trading away the price would strand the Action
+                actions = [a for a in actions if not a[1].startswith("TRADE_")]
+            player = PlayerHelper(str(seat + 1), self.table.gamestate()["players"][str(seat + 1)])
+            action, name = self.scripted(actions) if self.script else choose(actions, self.allowed, self.rng)
+            if not self.script and (passing := next((a for a in actions if a[1] == "PASS"), None)):
+                # Random players would go bankrupt in round one: pass while there is still money for upkeep.
+                if player.stats["money"] + player.money_income() - player.upkeepCosts() < 3 and self.rng.random() < 0.9:
+                    action, name = passing
+            done += not name.startswith(("REACTION_", "TRADE_", "COLONY_", "DIPLOMACY_", "MINOR_", "PULSAR_", "BLACK_HOLE")) and name not in ("RESEARCH", "BUILD", "UPGRADE",
+                                                                     "INFLUENCE", "EXPLORE", "MOVE")
+            context["free"] = context.get("free") or name.startswith("PULSAR_")
+            if name.startswith("EXPLORE_ZONE"):
+                self.explore_draw(action, name, legal, context)
+            elif name.startswith("EXPLORE_") and name != "EXPLORE_STOP" and context.get("sector"):
+                self.explore_step(action, name, legal, context)
+            elif name.startswith("MOVE_UNIT"):
+                self.move_step(action, name, context)
+            else:
+                if not name.endswith("_STOP"):
+                    presser = legal["player"]  # in diplomacy the partner answers
+                    for pattern in bridge.to_presses(name, self.table.gamestate(), context):
+                        self.table.press(pattern, presser)
+                self.apply(action, name)
+            self.counts[family(name)] += 1
+            after = self.engine.ask("dump")["state"]
+            if name == "MOVE_STOP":
+                self.finish_move(after, context)
+            if name.startswith("UPGRADE_") and name != "UPGRADE_STOP":
+                self.check_blueprints(seat)
+            legal = self.engine.ask("legal")
+            if (name.startswith(("TRADE", "COLONY")) and not context.get("verb")) or name.endswith("PASS"):
+                break
+            if after["current_player"] != seat or after["current_phase"] != "action":
+                break
+        self.finish_action(seat, context)
+        if self.engine.ask("dump")["state"]["current_phase"] != "action":
+            self.upkeep()
+        self.compare()
+
+    @staticmethod
+    def position(state, unit):
+        sector_id = state["unit_registry"][unit]["sector_id"]
+        return next(bridge.BY_COORD[(i - 7, j - 7)] for i, row in enumerate(state["galaxy"])
+                    for j, s in enumerate(row) if s["sector_id"] == sector_id)
+
+    def finish_move(self, state, context):
+        """The bot moves a ship in one press, C++ one hex at a time: press when its activation ends."""
+        if "moving" not in context:
+            return
+        unit, origin = context.pop("moving")
+        destination = self.position(state, unit)
+        if destination != origin:  # a there-and-back activation is no move to the bot
+            context["moves"] = context.get("moves", 0) + 1
+            for pattern in bridge.move_presses(context["moves"], origin, destination,
+                                               state["unit_registry"][unit]["type"]):
+                self.table.press(pattern, context["seat"])
+
+    def move_step(self, action, name, context):
+        unit = int(name.split("_")[2])
+        before = self.engine.ask("dump")["state"]
+        if context.get("moving", (unit,))[0] != unit:
+            self.finish_move(before, context)
+        context.setdefault("moving", (unit, self.position(before, unit)))
+        Luck.events.clear()
+        self.apply(action, name)
+        after = self.engine.ask("dump")["state"]
+        if self.engine.ask("legal")["chance"]:  # the ship entered a Black Hole
+            self.finish_move(after, context)  # the bot rolls as the ship arrives
+            self.apply(Luck.events.pop(0), "BLACK_HOLE_ROLL")
+            return
+        if after["move_state"]["active_unit_idx"] != unit or after["current_player"] != context["seat"]:
+            self.finish_move(after, context)
+
+    def check_blueprints(self, seat):
+        """Upgrades show at once, so compare them before the Action ends."""
+        ships = lambda state: bridge.view(state)["players"][f"seat{seat + 1}"]
+        bot = ships(bridge.export_state(self.table.gamestate(), self.template))
+        cxx = ships(self.engine.ask("dump"))
+        if bot.get("eliminated"):
+            return
+        for ship in bridge.SHIPS:
+            if found := bridge.differences(bot[ship], cxx[ship], f"players.seat{seat + 1}.{ship}"):
+                raise Stop("diff", *found[0])
+
+    def explore_draw(self, action, name, legal, context):
+        seat = context["seat"]
+        color = self.table.gamestate()["players"][str(seat + 1)]["color"]
+        bot = {c.rsplit("_", 1)[1] for c, _ in self.table.offered() if c.startswith(f"FCID{color}_exploreTile_")}
+        if context.get("explored"):
+            self.table.press("startExplore2", seat)
+        offered = self.table.find(r"exploreTile_\d+", color)
+        if offered:
+            newest = offered[1]
+            bot = {c.rsplit("_", 1)[1] for c, m in self.table.offered() if m is newest and "_exploreTile_" in c}
+        cxx = {bridge.position_of(*n.split("_")[2:]) for _, n in legal["actions"] if n.startswith("EXPLORE_ZONE")}
+        self.legal_set("explore zones", bot, cxx)
+        position = bridge.position_of(*name.split("_")[2:])
+        self.table.press(f"exploreTile_{position}", seat)
+        options = [c.split("_", 1)[1] for c, _ in self.table.offered()
+                   if c.startswith(f"FCID{color}_exploreTile_{position}_")]  # Draco: two tiles to pick from
+        discard = self.table.find(r"discardTile_\d+", color)
+        if options:
+            sectors = options[0].split("_")[2:]
+        elif discard:
+            sectors = [discard[0].rsplit("_", 1)[1]]
+        else:
+            raise Stop("uncovered", "explore draw without a tile", position)
+        self.apply(action, name)
+        for number, sector in enumerate(sectors):
+            if number:
+                self.apply(self.named_action("EXPLORE_DRAW_AGAIN"), "EXPLORE_DRAW_AGAIN")
+            draw = f"EXPLORE_DRAW_SECTOR_{sector}"
+            self.apply(self.named_action(draw), draw)
+        if len(sectors) == 2:
+            chosen = self.rng.randrange(2)
+            sector = sectors[chosen]
+            self.table.press(f"exploreTile_{position}_{sector}_{sectors[1 - chosen]}", seat)
+            pick = f"EXPLORE_SELECT_TILE_{chosen}"
+            self.apply(self.named_action(pick), pick)
+        elif "EXPLORE_SKIP_SECOND" in {n for _, n in self.engine.ask("legal")["actions"]}:
+            self.apply(self.named_action("EXPLORE_SKIP_SECOND"), "EXPLORE_SKIP_SECOND")
+        context.update(sector=sector, position=position, explored=True)
+
+    def named_action(self, name):
+        legal = {n: a for a, n in self.engine.ask("legal")["actions"]}
+        if name not in legal:
+            raise Stop("diff", "legal explore draw", name, sorted(legal)[:12])
+        return legal[name]
+
+    def explore_step(self, action, name, legal, context):
+        seat, sector, position = context["seat"], context["sector"], context["position"]
+        color = self.table.gamestate()["players"][str(seat + 1)]["color"]
+        if name == "EXPLORE_DISCARD":
+            self.table.press(f"discardTile_{sector}", seat)
+        elif name.startswith("EXPLORE_ROT_"):
+            offered = {bridge.wormholes(int(sector), bridge.rotation_of(c.rsplit("_", 1)[1])): c.rsplit("_", 1)[1]
+                       for c, _ in self.table.offered() if c.startswith(f"FCID{color}_placeTile_{position}_{sector}_")}
+            cxx = {bridge.wormholes(int(sector), int(n.rsplit("_", 1)[1]))
+                   for _, n in legal["actions"] if n.startswith("EXPLORE_ROT_")}
+            self.legal_set("explore rotations (wormhole masks)", set(offered), cxx)
+            mask = bridge.wormholes(int(sector), int(name.rsplit("_", 1)[1]))
+            self.table.press(f"placeTile_{position}_{sector}_{offered[mask]}", seat)
+        elif name == "EXPLORE_CLAIM_YES":
+            self.table.press(f"addInfluenceFinish_{position}", seat)
+        elif name == "EXPLORE_CLAIM_NO":
+            self.table.press(f"?declineInfluence_{position}", seat)
+        elif name == "EXPLORE_DISCOVERY_REWARD":
+            context["discovery"] = True
+            self.table.press(rf"usedDiscForAbility_[a-z]+_{position}", seat)
+        elif name == "EXPLORE_DISCOVERY_VP":
+            self.table.press(f"keepDiscForPoints_{position}", seat)
+        elif name == "EXPLORE_DISCOVERY_UPGRADE_STORE":
+            self.table.press("saveDiscoveryPart", seat)
+        elif name != "EXPLORE_PLACE":
+            raise Stop("uncovered", name)
+        self.apply(action, name)
+        if name == "EXPLORE_DISCOVERY_REWARD":
+            self.take_granted_tech(seat)
+        if name.startswith("EXPLORE_ROT_"):
+            self.face_down_tiles_back_to_bag()
+
+    def take_granted_tech(self, seat):
+        """C++ picks the Ancient Tech itself; press the matching choice if the bot asks."""
+        bot = bridge.view(bridge.export_state(self.table.gamestate(), self.template))["players"][f"seat{seat + 1}"]
+        cxx = bridge.view(self.engine.ask("dump"))["players"][f"seat{seat + 1}"]
+        for track in ("military", "grid", "nano"):
+            for name in set(cxx[f"{track}_tech"]) - set(bot[f"{track}_tech"]):
+                self.table.press(bridge.tech_button(name, track), seat)
+
+    def face_down_tiles_back_to_bag(self):
+        """C++ picks a sector's Discovery Tile at placement, the bot when claimed: hand it back."""
+        state = self.engine.ask("dump")
+        placed = [s for row in state["state"]["galaxy"] for s in row if s["sector_id"] and s["discovery_tile"]]
+        for sector in placed:
+            state["state"]["discovery_bag"].append(sector["discovery_tile"])
+            sector["discovery_tile"] = 0
+        if placed:
+            self.engine.ask("load", state=state)
+
+    def finish_action(self, seat, context):
+        if "system" in context:
+            for pattern in bridge.close_build(context):
+                self.table.press(pattern, seat)
+        if context.get("verb") == "Influence":
+            self.table.press("finishInfluenceAction", seat)
+        elif context.get("verb") == "Move" and not context.get("moves"):
+            self.table.press("!finishAction", seat)  # the bot posts no button until a ship has moved
+        elif context.get("verb"):
+            self.table.press("finishAction", seat)
+        if context.get("verb"):
+            self.table.press("endTurn", seat)
+        helper = GamestateHelper(None, self.table.game_id)
+        player = PlayerHelper(str(seat + 1), helper.gamestate["players"][str(seat + 1)])
+        if (context.get("verb") in ("Move", "Upgrade") and not context["free"]
+                and player.stats["influence_discs"] == context["discs"]):
+            # bot bug: a Move that ends where it began, or an Upgrade that only removes parts, costs no disc
+            self.table.tolerated["no disc for a move in place or a removal-only upgrade"] += 1
+            player.spend_influence_on_action(context["verb"].lower())
+            helper.update_player(player)
+
+    def combat(self):
+        Fight(self).run()
+
+    def upkeep(self):
+        """Run the bot's upkeep first, so C++ can be told which techs it drew."""
+        state = self.engine.ask("dump")
+        legal = self.engine.ask("legal")
+        if state["state"]["current_phase"] == "combat":
+            self.combat()
+            for seat, player in enumerate(self.engine.ask("dump")["state"]["players"]):
+                if player["eliminated"]:
+                    self.table.press("?eliminatePlayer", seat)
+            # the bot keeps the damage counters until runUpkeep wipes them; C++ repairs as the battle ends
+            helper = GamestateHelper(None, self.table.game_id)
+            for tile in helper.gamestate["board"].values():
+                tile.pop("damage_tracker", None)
+            helper.update()
+            self.compare(ignore=("phase", "current_player"))
+            state, legal = self.engine.ask("dump"), self.engine.ask("legal")
+        for color in self.table.gamestate().get("peopleToCheckWith", []):
+            self.table.press("?readyForUpkeep", bridge.seat_of(self.table.gamestate(), color))
+        held = self.table.gamestate()["available_techs"]
+        rounds = self.table.gamestate().get("roundNum", 1)
+        # Walk C++ through upkeep first (bankruptcies are settled on both), then redo it with the bot's tech draws.
+        applied, later = self.walk_upkeep()
+        Luck.events.clear()
+        self.table.press("runUpkeep", legal["player"])
+        supernova = Luck.events[:]
+        if self.table.gamestate().get("roundNum", 1) == rounds:
+            gamestate = self.table.gamestate()
+            raise Stop("diff", "upkeep blocked by the bot",
+                       {key: gamestate.get(key) for key in ("influenceOffers", "peopleToCheckWith")},
+                       [content[:200] for content, _ in self.table.channel.sent if content][-2:])
+        for name, seat in later:
+            for pattern in bridge.to_presses(name, self.table.gamestate(), {"seat": seat}):
+                self.table.press(pattern, seat)
+        order = self.table.gamestate()["available_techs"][len(held):]
+        bag = state["state"]["tech_bag"]
+        bits = [bridge.tech_bit(t) for t in order]
+        for bit in bits:
+            bag.remove(bit)
+        state["state"]["tech_bag"] = bag + bits[::-1]  # C++ draws from the back
+        self.engine.ask("load", state=state)
+        for action, name in applied:
+            if name == "SUPERNOVA_ROLL":  # shortcut: two Supernovas are rolled in board order, not 397 first
+                action, supernova = 6 * (supernova[0] - 1) + supernova[1] - 1, supernova[2:]
+            self.apply(action, name)
+        self.counts["upkeep"] += 1
+        if self.engine.ask("legal")["terminal"]:
+            self.compare(ignore=("current_player", "phase"))
+            self.compare_scores()
+            raise Stop("end", "both games reached the end with equal scores")
+        self.compare()
+        self.compare_scores()
+
+    def compare_scores(self):
+        gamestate = self.table.gamestate()
+        for seat, cxx in enumerate(self.engine.ask("score")["scores"]):
+            if gamestate["players"][str(seat + 1)].get("eliminated"):
+                continue
+            bot = score_sources(gamestate, str(seat + 1))
+            # The engine files the two bonus Discovery tiles under discovery; the bot's score puts
+            # "a VP per 3 reputation VP" with reputation and "a VP per artifact Sector" with the board.
+            stats = gamestate["players"][str(seat + 1)]
+            kept = 2 * stats.get("disc_tiles_for_points", 0)
+            rep_third = cxx["reputation_vp"] // 3 if "rep" in stats.get("discoveryTileBonusPointTiles", []) else 0
+            theirs = {"reputation": cxx["reputation_vp"] + rep_third,
+                      "ambassadors": cxx["ambassador_vp"] + cxx["minor_species_vp"],
+                      "tech": cxx["tech_track_vp"], "discovery": kept, "traitor": cxx["traitor_vp"],
+                      "board": cxx["sector_vp"] + cxx["monolith_vp"] + cxx["species_vp"]
+                      + cxx["discovery_vp"] - rep_third - kept,
+                      "total": cxx["total_vp"]}
+            for source in theirs:
+                if bot[source] != theirs[source]:
+                    raise Stop("diff", f"score {source}", bot, (theirs, gamestate["players"][str(seat + 1)]["name"]))
+            self.counts["scores compared"] += 1
+
+    def walk_upkeep(self):
+        """The C++ upkeep actions, and the bot presses that must wait until its upkeep has run."""
+        applied, later = [], []
+        while self.engine.ask("dump")["state"]["current_phase"] != "action":
+            legal = self.engine.ask("legal")
+            if legal["terminal"]:
+                break
+            if legal["chance"]:  # a Supernova; upkeep() swaps in the bot's dice
+                applied.append((0, "SUPERNOVA_ROLL"))
+                self.engine.ask("apply", id=0)
+                continue
+            seat = legal["player"]
+            names = {name: action for action, name in legal["actions"]}
+            done = next((n for n in ("UPKEEP_COLONY_DONE", "UPKEEP_PAY_DONE") if n in names), None)
+            stats = self.table.gamestate()["players"][str(seat + 1)]
+            broke = PlayerHelper(str(seat + 1), stats).checkBankrupt()
+            if done:
+                if done == "UPKEEP_PAY_DONE" and broke:
+                    raise Stop("diff", "solvency: C++ lets a player the bot calls bankrupt pay", stats["money"])
+                name = done
+            else:
+                name = self.rng.choice(sorted(names))
+                if name.startswith("RETURN_CUBE"):
+                    later.append((name, seat))
+                else:
+                    if not broke:
+                        raise Stop("diff", "solvency: C++ calls a player bankrupt, the bot does not", stats["money"],
+                                   sorted(names))
+                    for pattern in bridge.to_presses(name, self.table.gamestate(), {"seat": seat}):
+                        # the bot only posts this button for one bankrupt player at a time
+                        self.table.press("!" + pattern if pattern == "removeInfluenceStart" else pattern, seat)
+                    self.counts["bankruptcy " + family(name)] += 1
+            applied.append((names[name], name))
+            self.engine.ask("apply", id=names[name])
+            for seat, after in enumerate(self.engine.ask("dump")["state"]["players"]):
+                if after["eliminated"] and not self.table.gamestate()["players"][str(seat + 1)].get("eliminated"):
+                    if not self.table.press("?eliminatePlayer", seat):
+                        self.table.press("!eliminatePlayer", seat)
+        return applied, later
+
+
+# ------------------------------------------------------------------ combat
+
+DIE_COLOURS_PINK = 4
+RIFT_FACES = {1: 6, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}  # bot face -> C++ face with the same effect
+
+
+class Fight:
+    """Drives one Combat Phase: C++ asks for dice and decisions, the bot's buttons supply and mirror them."""
+
+    def __init__(self, game):
+        self.game, self.table, self.engine = game, game.table, game.engine
+        self.shooter, self.volley = "nobody", []
+        self.retreats = {}  # (colour, bot speed) -> where those ships are heading
+        self.rolled = set()  # positions where the bot was asked to roll
+        self.popped = None  # sector of the latest bombing roll, whose spare dice C++ does not ask for
+        Luck.dice.clear()
+
+    def run(self):
+        for _ in range(2000):
+            dump = self.engine.ask("dump")
+            state = dump["state"]
+            if state["current_phase"] != "combat":
+                self.take_empty_discs()
+                self.complete_retreats()  # C++ has nothing left to fight; the bot may still hold a retreat
+                left = {c: f for c, f in Luck.dice.items() if f and not self.popped}
+                if left and not all(self.one_sided(position) for position in self.rolled):
+                    raise Stop("diff", "combat: bot rolled dice C++ never asked for", left, None)
+                if left:
+                    self.table.tolerated["bot rolled for a ship with nothing left to shoot"] += 1
+                    Luck.dice.clear()
+                return
+            legal = self.engine.ask("legal")
+            combat = state["combat_state"]
+            actions = {name: action for action, name in legal["actions"]}
+            if legal["chance"]:
+                first = next(iter(actions))
+                if first.startswith("COMBAT_ROLL"):
+                    self.roll(state, combat, actions)
+                elif first.startswith("REP_DRAW"):
+                    self.draw(combat, actions)
+                else:
+                    raise Stop("uncovered", "combat chance node", None, first)
+            else:
+                self.decide(state, combat, actions)
+        raise Stop("uncovered", "combat does not end", None, list(actions))
+
+    def apply(self, actions, name):
+        self.game.apply(actions[name], name)
+        self.game.counts["combat " + re.sub(r"_-?\d.*", "", name.removeprefix("COMBAT_")).lower()] += 1
+
+    def color(self, seat):
+        return "ai" if seat == 255 else self.table.gamestate()["players"][str(seat + 1)]["color"]
+
+    def position(self, state, sector_id):
+        for q, row in enumerate(state["galaxy"]):
+            for r, sector in enumerate(row):
+                if sector["sector_id"] == sector_id:
+                    return bridge.position_of(q - 7, r - 7)
+
+    def take_forced_hits(self):
+        """The bot still asks when only one kind of ship is left to take a hit; C++ does not."""
+        for _ in range(100):
+            waiting = sorted(self.prompts(r"assignHitTo_.*"), key=lambda prompt: prompt[1].id)
+            gamestate = self.table.gamestate()
+            for body, message in waiting:
+                tile = gamestate["board"][body.split("_")[1]]
+                present = {s.removesuffix("adv") for s in tile["player_ships"]}
+                targets = [b for b, m in waiting
+                           if m is message and b.split("_")[3].split(":")[0].removesuffix("adv") in present]
+                if len({b.split("_")[3].split(":")[0] for b in targets}) == 1:
+                    self.press_as(re.escape(targets[0]), body.split("_")[2])
+                    break
+            else:
+                return
+
+    def take_empty_discs(self):
+        """C++ removes the disc from an emptied Sector itself (rulebook p.21); the bot posts a button."""
+        done = set()
+        for custom_id, _ in list(self.table.offered()):
+            button = re.fullmatch(r"FCID([a-z]+)_(removeInfluenceFinish_(\d+)_graveYard)", custom_id)
+            if button and button[3] not in done and self.table.gamestate()["board"][button[3]].get("owner"):
+                done.add(button[3])
+                self.press_as(re.escape(button[2]), button[1])
+
+    def one_sided(self, position):
+        ships = self.table.gamestate()["board"][position]["player_ships"]
+        return len({s.split("-")[0] for s in ships}) < 2
+
+    def keep_rift_dice(self):
+        """A Rift die that hits or backfires cannot be rerolled; the bot still asks Lyra to resolve it."""
+        for body, _ in list(self.prompts(r"resolveLyraRiftRoll_\d+_[a-z]+_[1456]_.*")):
+            self.press_as(body, body.split("_")[2])
+
+    def complete_retreats(self):
+        """The bot asks for the destination when the ships' turn comes round again; C++ took it up front."""
+        for (color, speed), destination in self.retreats.items():
+            prompt = next((p for p, _ in self.prompts(rf"finishRetreatingUnits_\d+_{color}_{speed}_{destination}")), None)
+            if prompt:
+                self.press_as(prompt, color)
+
+    def compare_ships(self):
+        self.keep_rift_dice()
+        self.take_forced_hits()
+        self.complete_retreats()
+        gamestate = self.table.gamestate()
+        bot = bridge.view(bridge.export_state(gamestate, self.game.template))
+        cxx = bridge.view(self.engine.ask("dump"))
+        for key in ("ships",):
+            owners = Counter(name.split(" at ")[1] for name in {f"{n.split()[0]} at {n.split()[-1]}" for n in cxx[key]})
+            for view in (bot, cxx):  # a finished battle is repaired at different moments
+                view[key] = {n: d if owners[n.split()[-1]] > 1 else len(d) for n, d in view[key].items()}
+            if found := bridge.differences(bot[key], cxx[key], key):
+                stats = {f"{p['id'] + 1} {bridge.SHIPS[i]}": b["total_stats"] for p in self.engine.ask("dump")["state"]
+                         ["players"] for i, b in enumerate(p["blueprints"])}
+                ship = found[0][0].split()[1:2]
+                asking = [body for body, _ in self.prompts(r"assignHitTo_.*")]
+                if asking:
+                    self.shooter += f", bot still asks to aim {asking[:3]}"
+                raise Stop("diff", f"combat ships after {self.shooter}: {found[0][0]} volley={self.volley}",
+                           found[0][1], (found[0][2], {k: v for k, v in stats.items() if ship and k.split()[0]
+                                                       == found[0][0].split()[0][-1] and ship[0].lower()[:5] in k}))
+
+    def prompts(self, pattern):
+        for custom_id, message in self.table.offered():
+            owner = re.match(r"FCID([a-z]+)_", custom_id)
+            body = custom_id[owner.end() if owner else 0:]
+            if re.fullmatch(pattern, body):
+                yield body, message
+
+    def press_as(self, pattern, color):
+        """Press for a colour; the AI's buttons are pressed by any player."""
+        seat = 0 if color == "ai" else bridge.seat_of(self.table.gamestate(), color)
+        self.table.press(pattern, seat)
+
+    def roll(self, state, combat, actions):
+        shooter = self.color(combat["pending_target_group_player"])
+        ship = bridge.SHIP_ABBREVIATIONS[combat["pending_target_group_type"]]
+        index = next(i for i in range(combat["pending_die_count"]) if combat["pending_die_values"][i] == 0)
+        present = {u["player_id"] for u in state["unit_registry"] if u["sector_id"] == combat["active_sector_id"]}
+        if not combat["pending_dice_pop_attack"] and len(present) < 2:
+            # Engine bug: the winner keeps being asked to fire until the engagement round ends.
+            self.compare_ships()
+            self.table.tolerated["C++ rolled for a battle with no enemy left"] += 1
+            return self.apply(actions, "COMBAT_ROLL_1")
+        colour = combat["pending_die_colors"][index]
+        pop = combat["pop_attack_sector_id"] if combat["pending_dice_pop_attack"] else None
+        if pop != self.popped:
+            if self.popped:
+                Luck.dice.clear()  # the bot rolled every ship at once; C++ stops when the cubes are gone
+            self.popped = pop
+        if not Luck.dice.get(colour):
+            if any(Luck.dice.values()):
+                raise Stop("diff", "combat volley dice colours", {c: f for c, f in Luck.dice.items() if f},
+                           f"{shooter} {ship} needs colour {colour}")
+            self.compare_ships()
+            popping = combat["pending_dice_pop_attack"]
+            position = self.position(state, combat["pop_attack_sector_id" if popping else "active_sector_id"])
+            wanted = f"{shooter} {ship} at {position} missiles={combat['pending_dice_are_missiles']}"
+            for _ in range(8):  # the bot also asks ships without weapons to roll
+                prompt = next(self.prompts(rf"rollDice_{position}_[a-z]+_\d+(_deleteMsg)?(_spine\w+)?"), None)
+                if not prompt:
+                    raise Stop("diff", "combat: bot offers no roll",
+                               sorted({c.split("_", 1)[-1] for c, _ in self.table.offered()})[:8], wanted)
+                _, _, roller, speed = prompt[0].split("_")[:4]
+                self.rolled.add(position)
+                self.press_as(re.escape(prompt[0]), roller)
+                if any(Luck.dice.values()):
+                    break
+            missiles = 90 < int(speed) < 1000
+            if roller != shooter or (not popping and missiles != combat["pending_dice_are_missiles"]):
+                raise Stop("diff", "combat battle order", prompt[0], wanted)
+            if not Luck.dice.get(colour):
+                raise Stop("diff", "combat volley dice", dict(Luck.dice), f"{shooter} {ship} colour {colour}")
+        face = Luck.dice[colour].pop(0)
+        if index == 0:
+            self.volley = []
+        self.volley.append((colour, face))
+        self.shooter = f"{'the AI' if shooter == 'ai' else 'a player'} fired"
+        if colour == DIE_COLOURS_PINK:  # the same Rift faces, listed in another order by C++
+            face = RIFT_FACES[face]
+        self.apply(actions, f"COMBAT_ROLL_{face}")
+
+    def draw(self, combat, actions):
+        color = self.color(combat["tile_select_player"])
+        if combat["drawn_tiles_size"] == 0:
+            self.compare_ships()  # also presses the hits the bot still asks about
+            prompt = next((p for p, _ in self.prompts(rf"drawReputation_\d+_\d+_\d+_{color}")), None)
+            if not prompt:
+                raise Stop("diff", "combat: bot offers no reputation draw", None,
+                           f"{color} draws {combat['rep_draw_target']}")
+            count = int(prompt.split("_")[1])
+            if count != combat["rep_draw_target"]:
+                raise Stop("diff", "combat reputation draw size", count, combat["rep_draw_target"])
+            Luck.bag = []
+            self.press_as(prompt, color)
+            if len(Luck.bag) < count:
+                raise Stop("uncovered", "reputation draw was queued by the bot", color)
+            self.draws = Luck.bag[::-1][:count]
+            if count == 1 and self.game.table.gamestate().get("community_rep_mod"):
+                self.draws = [1]  # Reputation.py:20 hands out a 1 without touching the shuffled bag
+        self.apply(actions, f"REP_DRAW_{self.draws[combat['drawn_tiles_size']] - 1}")
+
+    def decide(self, state, combat, actions):
+        names = sorted(actions)
+        rng = self.game.rng
+        if any(n.startswith("COMBAT_TARGET_UNIT_") for n in names):
+            return self.target(state, combat, actions)
+        if "COMBAT_ATTACK" in names:
+            retreats = [n for n in names if n.startswith("COMBAT_RETREAT_TO_")]
+            color = self.color(combat["pending_player"])
+            prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_\d+_{color}_\d+")), None)
+            if retreats and rng.random() < 0.15:
+                if not prompt:
+                    raise Stop("diff", "combat: bot offers no retreat", None, f"{color} {retreats}")
+                destination = bridge.position_of(*rng.choice(retreats).split("_")[3:])
+                name = "COMBAT_RETREAT_TO_%d_%d" % bridge.POSITIONS[destination]
+                self.press_as(prompt, color)
+                self.retreats[color, prompt.split("_")[3]] = destination
+                return self.apply(actions, name)
+            return self.apply(actions, "COMBAT_ATTACK")
+        if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss
+            color = self.color(combat["pending_target_group_player"])
+            rift = combat["pending_die_colors"][combat["pending_die_index"]] == DIE_COLOURS_PINK
+            if rift:  # the bot keeps a Rift die with its own button
+                button = next((p for p, _ in self.prompts(rf"resolveLyraRiftRoll_\d+_{color}_[23]_.*")), None)
+                if button:
+                    self.press_as(button, color)
+                    return self.apply(actions, "COMBAT_KEEP_DIE")
+            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
+            if not waiting:
+                raise Stop("diff", "combat: bot offers no Lyra reroll", None, color)
+            declined = min(waiting, key=lambda w: int(w[0].rsplit("_", 1)[1]))[0]
+            self.press_as(declined, color)
+            # Bot bug: the decline is never saved, so a second pending reroll would stall the battle.
+            helper = GamestateHelper(None, self.table.game_id)
+            _, position, token = declined.split("_")
+            if helper.gamestate["board"][position].get("lyraRerollPending", {}).pop(token, None):
+                self.table.tolerated["declined Lyra reroll not saved by the bot"] += 1
+                helper.update()
+            return self.apply(actions, "COMBAT_KEEP_DIE")
+        if any(n.startswith("COMBAT_SHIP_ORDER_") for n in names):
+            return self.apply(actions, self.bot_first(state, combat, names))
+        if any(n.startswith("COMBAT_REPUTATION") for n in names):
+            return self.apply(actions, names[-1] if names[-1] != "COMBAT_REPUTATION_SKIP" else names[0])
+        if any(n.startswith("COMBAT_POP_TARGET_") for n in names):
+            position = self.position(state, combat["pop_attack_sector_id"])
+            name = rng.choice(names)
+            sector = int(self.table.gamestate()["board"][position]["sector"])
+            planets = bridge.SECTORS[sector][2] + ["ORBITAL"]
+            cube = CUBES[planets[int(name.rsplit("_", 1)[1])].removeprefix("ADV_")]
+            attacker = self.color(combat["pop_attack_player"])
+            if not self.table.gamestate()["board"][position].get("owner"):
+                return self.apply(actions, name)  # the bot already removed the disc and every cube
+            if next(self.prompts(rf"removeInfluenceFinish_{position}_graveYard"), None):
+                self.press_as(rf"removeInfluenceFinish_{position}_graveYard", attacker)
+                for extra in names:  # the bot removes every cube at once
+                    self.apply(actions, extra) if extra == name else None
+                return
+            self.press_as(rf"killPop_{position}_{cube}(adv)?(_\d+)?", attacker)
+            return self.apply(actions, name)
+        if "COMBAT_INFLUENCE_YES" in names or "COMBAT_DISCOVERY_VP" in names:
+            self.take_empty_discs()
+        if "COMBAT_INFLUENCE_YES" in names:
+            position = self.position(state, combat["influence_decision_sector"])
+            color = self.color(combat["influence_decision_player"])
+            name = rng.choice(names)
+            button = "addInfluenceFinish" if name == "COMBAT_INFLUENCE_YES" else "declineInfluence"
+            self.press_as(f"{button}_{position}", color)
+            return self.apply(actions, name)
+        if "COMBAT_DISCOVERY_VP" in names:
+            position = self.position(state, combat["discovery_decision_sector"])
+            color = self.color(combat["discovery_decision_player"])
+            if not next(self.prompts(rf"exploreDiscoveryTile_{position}(_deleteMsg)?"), None):
+                # the bot offers leftover tiles when upkeep is first asked for
+                self.table.run(Combat.settleDiscoveryTiles(
+                    GamestateHelper(None, self.table.game_id), self.table.channel, force=True))
+            if not next(self.prompts(rf"keepDiscForPoints_{position}"), None):  # else already flipped
+                self.press_as(f"exploreDiscoveryTile_{position}(_deleteMsg)?", color)
+            self.press_as(f"keepDiscForPoints_{position}", color)
+            return self.apply(actions, "COMBAT_DISCOVERY_VP")
+        if names == ["COMBAT_CONTINUE"]:
+            return self.apply(actions, "COMBAT_CONTINUE")
+        raise Stop("uncovered", "combat decision", None, names[:6])
+
+    def bot_first(self, state, combat, names):
+        """The bot rolls tied Ship types in a fixed order: choose that one in C++."""
+        gamestate = self.table.gamestate()
+        color = self.color(combat["pending_player"])
+        position = self.position(state, combat["active_sector_id"])
+        ships = Combat.getCombatantShipsBySpeed(GamestateHelper(None, self.table.game_id), color,
+                                                gamestate["board"][position]["player_ships"], position)
+        order = [f"COMBAT_SHIP_ORDER_{bridge.UNIT_TYPES[kind]}".upper() for _, kind, _ in ships]
+        return min(names, key=lambda n: order.index(n.upper()) if n.upper() in order else len(order))
+
+    def target(self, state, combat, actions):
+        die = combat["pending_die_index"]
+        face = shown = combat["pending_die_values"][die]
+        if combat["pending_die_colors"][die] == DIE_COLOURS_PINK:  # the bot's buttons carry its own face
+            shown = next(bot for bot, cxx in RIFT_FACES.items() if cxx == face)
+        units = {}
+        for name in actions:
+            unit = state["unit_registry"][int(name.rsplit("_", 1)[1])]
+            owner = self.color(unit["player_id"])
+            units[name] = (owner, bridge.SHIP_ABBREVIATIONS[unit["type"]], unit["damage"])
+        shooter = self.color(combat["pending_target_group_player"])
+        damage = (1, 2, 3, 4)[combat["pending_die_colors"][die]] if combat["pending_die_colors"][die] < 4 else r"\d+"
+        if combat["pending_split_damage"]:  # Antimatter Splitter: both sides ask one point at a time
+            damage = 1
+        buttons = {}
+        found = list(self.prompts(rf"assignHitTo_\d+_{shooter}_[a-z]+-[a-z]+(:\d+)?_{shown}_{damage}(_.*)?"))
+        tile = self.table.gamestate()["board"][self.position(state, combat["active_sector_id"])]
+        present = {s.removesuffix("adv") for s in tile["player_ships"]}
+        found = [(b, m) for b, m in found if b.split("_")[3].split(":")[0].removesuffix("adv") in present]
+        oldest = min((message.id for _, message in found), default=None)
+        for body, message in found:
+            if message.id == oldest:
+                ship, _, slot = body.split("_")[3].partition(":")
+                owner, kind = ship.split("-")
+                slots = ship_damage_slots(tile, ship)
+                for damage in [slots[int(slot)]] if slot else [max(d for d in slots if d is not None)]:
+                    if damage is not None:  # a destroyed slot's button is stale
+                        buttons[owner, kind.removesuffix("adv"), damage] = body
+        legal = set(units.values())
+        if buttons:
+            if not set(buttons) <= legal:  # C++ also lists ships the die cannot hit
+                raise Stop("diff", "combat legal targets", sorted(buttons), sorted(legal))
+            key = self.game.rng.choice(sorted(buttons))
+        elif len({u[:2] for u in legal}) == 1:
+            key = max(legal)  # one kind of ship: the bot took the hit itself, on the most damaged
+        else:
+            raise Stop("diff", "combat: bot assigned a hit C++ lets the player aim", None,
+                       f"{shooter} rolled {face}, targets {sorted(legal)}")
+        name = next(n for n, u in units.items() if u == key)
+        if buttons:
+            self.press_as(re.escape(buttons[key]), shooter)
+        self.apply(actions, name)
+
+
+def stage(game):
+    """Put ships, owners and random blueprints on the board so the first Combat Phase has something to do."""
+    rng = game.rng
+    helper = GamestateHelper(None, game.table.game_id)
+    gamestate = helper.gamestate
+    players = gamestate["players"]
+    for player in players.values():
+        for ship in bridge.SHIPS:
+            parts = player.get(f"{ship}_parts")
+            if not parts:  # Rho has no Dreadnought, the Exiles no Starbase
+                continue
+            parts[:] = [rng.choice(STAGE_PARTS) if rng.random() < 0.25 else part for part in parts]
+            if not {"ioc", "plc", "anc", "socan"} & set(parts):
+                parts[0] = "ioc"
+        for tech, track in (("ans", "military"), ("neb", "military"), ("nea", "grid"), ("wog", "grid")):
+            if rng.random() < 0.2 and tech not in player[f"{track}_tech"]:
+                player[f"{track}_tech"].append(tech)
+    helper.update()
+    homes = {p["color"]: next(pos for pos, t in gamestate["board"].items() if t["sector"] == p["home_planet"])
+             for p in players.values()}
+    for _ in range(rng.choice((1, 1, 2))):
+        defender, attacker = rng.sample(sorted(homes), 2)
+        q, r = bridge.POSITIONS[homes[defender]]
+        steps = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1))
+        free = [bridge.BY_COORD[q + a, r + b] for a, b in steps if (q + a, r + b) in bridge.BY_COORD
+                and gamestate["board"].get(bridge.BY_COORD[q + a, r + b], {"sector": "back"})["sector"].endswith("back")]
+        if not free:
+            continue
+        position = rng.choice(sorted(free))
+        deck = gamestate[f"tile_deck_{position[0]}00"]
+        sector = str(deck.pop(rng.randrange(len(deck))))
+        ancients = any(bridge.SECTORS[int(sector)][0] == kind for kind in ("ANCIENT", "GUARDIAN", "GCDS"))
+        owner = None if ancients or rng.random() < 0.15 else players[str(bridge.seat_of(gamestate, defender) + 1)]
+        helper.add_tile(position, 60 * rng.randrange(6), sector, owner and owner["color"])
+        tile = gamestate["board"][position]
+        ancients = "ai-anc" in tile["player_ships"] or "ai-grd" in tile["player_ships"]
+        if ancients:  # an owned sector with NPC ships cannot happen in a game
+            owner, tile["owner"] = None, 0
+            for player in players.values():
+                if position in player["owned_tiles"]:
+                    player["owned_tiles"].remove(position)
+        if owner:
+            owner["influence_discs"] -= 1
+            for key in [k for k in tile if k.endswith("_pop")]:
+                if "adv" not in key and "neutral" not in key and "orbital" not in key:
+                    cubes = key.removesuffix("_pop") + "_pop_cubes"
+                    tile[key] = [1] * len(tile[key])
+                    owner[cubes] -= len(tile[key])
+        sides = [attacker] + ([defender] if owner and rng.random() < 0.8 and not ancients else [])
+        for color in reversed(sides):
+            player = players[str(bridge.seat_of(gamestate, color) + 1)]
+            ships = []
+            for kind, stock, most in (("int", 0, 3), ("cru", 1, 2), ("drd", 2, 1), ("sb", 3, 2)):
+                ships += [f"{color}-{kind}"] * min(rng.randrange(most + 1), player["ship_stock"][stock]
+                                                   if kind != "sb" or color == defender else 0)
+            helper.add_units(ships or [f"{color}-int"], position)
+    helper.update()
+
+
+def place_events(game):
+    """A Pulsar, a Black Hole and a Supernova beside three home Sectors, for random play to run into."""
+    helper = GamestateHelper(None, game.table.game_id)
+    gamestate, rng = helper.gamestate, game.rng
+    players = list(gamestate["players"].values())
+    sectors = [rng.choice((393, 394)), rng.choice((396, 399)), rng.choice((397, 398))]
+    for player, sector in zip(rng.sample(players, 3), sectors):
+        home = next(pos for pos, t in gamestate["board"].items() if t["sector"] == player["home_planet"])
+        q, r = bridge.POSITIONS[home]
+        free = sorted(bridge.BY_COORD[q + a, r + b] for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1))
+                      if (q + a, r + b) in bridge.BY_COORD
+                      and gamestate["board"].get(bridge.BY_COORD[q + a, r + b], {"sector": "back"})["sector"]
+                      .endswith("back"))
+        if not free:
+            continue
+        deck = gamestate["tile_deck_300"]
+        if sector in [int(s) for s in deck]:
+            deck.pop([int(s) for s in deck].index(sector))
+        owner = None if sector in (396, 399) else player
+        position = rng.choice(free)
+        helper.add_tile(position, 60 * rng.randrange(6), str(sector), owner and owner["color"])
+        # shortcut: no Discovery Tile (C++ wants its identity up front), so Black Hole discoveries go uncompared
+        gamestate["board"][position]["disctile"] = 0
+        if owner:
+            owner["influence_discs"] -= 1
+    helper.update()
+
+
+DIPLOMACY_CASES = ("accept", "decline", "full_track", "break_by_proposer", "break_by_partner",
+                   "my_ship_in_theirs", "their_ship_in_mine", "ships_together",
+                   "proposer_is_traitor", "partner_is_traitor", "all_three_given", "full_of_ambassadors",
+                   "wormhole_generator_only")
+# every other case is one where neither side may offer
+DIPLOMACY_ALLOWED = ("accept", "decline", "full_track", "break_by_proposer", "break_by_partner")
+
+
+def diplomacy(game, case):
+    """Two neighbours joined through one Sector, then one Diplomatic Relations situation."""
+    rng = game.rng
+    helper = GamestateHelper(None, game.table.game_id)
+    gamestate = helper.gamestate
+    first = bridge.seat_of(gamestate, gamestate["activePlayerColor"][0])
+    mine = gamestate["players"][str(first + 1)]
+    homes = {p["color"]: next(pos for pos, t in gamestate["board"].items() if t["sector"] == p["home_planet"])
+             for p in gamestate["players"].values()}
+    between = {(205, 207): "206", (201, 211): "212", (201, 203): "202", (203, 205): "204",
+               (207, 209): "208", (209, 211): "210"}
+    pairs = [(other, mid) for color, position in homes.items() if color != mine["color"]
+             for ends, mid in between.items() if {int(homes[mine["color"]]), int(position)} == set(ends)
+             for other in [color]]
+    if not pairs:
+        raise Stop("uncovered", "diplomacy stage: first player has no neighbour")
+    other, middle = pairs[0]
+    partner = bridge.seat_of(gamestate, other)
+    trials = [(s, a, b, c) for s in gamestate["tile_deck_200"] for a in range(6) for b in range(6) for c in range(6)]
+    for sector, turn, mine_turn, other_turn in rng.sample(trials, min(600, len(trials))):
+        trial = GamestateHelper(None, game.table.game_id)
+        saved = copy.deepcopy(trial.gamestate)
+        trial.gamestate["board"][homes[mine["color"]]]["orientation"] = 60 * mine_turn
+        trial.gamestate["board"][homes[other]]["orientation"] = 60 * other_turn
+        trial.add_tile(middle, 60 * turn, str(sector), mine["color"])
+        tile = trial.gamestate["board"][middle]
+        if (not {"ai-anc", "ai-grd"} & set(tile["player_ships"]) and str(partner + 1) in
+                DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed(
+                    trial, trial.gamestate["players"][str(first + 1)]) and tile.get("disctile", 0) == 0):
+            trial.gamestate["players"][str(first + 1)]["influence_discs"] -= 1
+            trial.update()
+            break
+        trial.gamestate = saved
+        trial.update()
+    else:
+        raise Stop("uncovered", "diplomacy stage: no sector connects the neighbours")
+    if case == "wormhole_generator_only":
+        gamestate = trial.gamestate
+        gamestate["players"][str(first + 1)]["nano_tech"].append("wog")
+        sectors = [str(s) for s in gamestate["tile_deck_200"]]
+        for sector, turn in rng.sample([(s, a) for s in sectors for a in range(6)], 6 * len(sectors)):
+            trial = GamestateHelper(None, game.table.game_id)
+            saved = copy.deepcopy(trial.gamestate)
+            trial.gamestate["board"].pop(middle)
+            trial.add_tile(middle, 60 * turn, sector, mine["color"])
+            tile = trial.gamestate["board"][middle]
+            configs = load_properties("data/tileAdjacencies.properties")
+            if (not {"ai-anc", "ai-grd"} & set(tile["player_ships"]) and not tile.get("disctile", 0)
+                    and not InfluenceButtons.areTwoTilesAdjacent(trial, middle, homes[other], configs, False)
+                    and InfluenceButtons.areTwoTilesAdjacent(trial, middle, homes[other], configs, True)):
+                trial.gamestate["players"][str(first + 1)]["nano_tech"] = list(dict.fromkeys(
+                    trial.gamestate["players"][str(first + 1)]["nano_tech"] + ["wog"]))
+                trial.update()
+                break
+            trial.gamestate = saved
+            trial.update()
+        else:
+            raise Stop("uncovered", "diplomacy stage: no half wormhole between the neighbours")
+    helper = GamestateHelper(None, game.table.game_id)
+    gamestate = helper.gamestate
+    if case == "full_track":
+        track = gamestate["players"][str(partner + 1)]["reputation_track"]
+        for index in (i for i, tile in enumerate(track) if tile != "amb"):  # "amb" cannot hold a tile
+            track[index] = 1 + index % 4
+            gamestate["reputation_tiles"].remove(track[index])
+        helper.update()
+    colors = gamestate["players"][str(first + 1)]["color"], other
+    players = gamestate["players"]
+    proposer, asked = players[str(first + 1)], players[str(partner + 1)]
+    others = [seat for seat in players.values() if seat["color"] not in colors]
+    if case.endswith("_is_traitor"):
+        (proposer if case.startswith("proposer") else asked)["traitor"] = True
+        helper.update()
+    if case == "all_three_given":
+        if not all(helper.formRelationsBetween(proposer, friend) for friend in [asked, *others]):
+            raise Stop("uncovered", "diplomacy stage: this faction has no room for three ambassadors")
+    if case == "full_of_ambassadors":
+        for friend in others:
+            assert helper.formRelationsBetween(asked, friend)
+        while PlayerHelper.has_reputation_slot_for_relation(asked):
+            assert helper.formMinorSpeciesRelations(asked, helper.gamestate["minor_species"][0])
+    if case == "break_by_proposer":
+        helper.add_units([f"{colors[0]}-int"], middle)
+    if case == "break_by_partner":
+        helper.add_units([f"{other}-int"], homes[other])
+    if case == "my_ship_in_theirs":
+        helper.add_units([f"{colors[0]}-int"], homes[other])
+    if case == "their_ship_in_mine":
+        helper.add_units([f"{other}-int"], middle)
+    if case == "ships_together":
+        third = next(p for p in homes if p not in colors)
+        helper.add_units([f"{colors[0]}-int", f"{other}-int"], homes[third])
+    helper.update()
+    game.start()
+    legal = [n for _, n in game.engine.ask("legal")["actions"]]
+    helper = GamestateHelper(None, game.table.game_id)
+    proposer, asked = (helper.gamestate["players"][str(seat + 1)] for seat in (first, partner))
+    offered = str(partner + 1) in DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed(
+        helper, proposer)
+    # The list ignores the proposer's Traitor card and the partner's slots; the turn menu hides
+    # the button from a Traitor (Turn.py:543) and accepting fails for a full track.
+    offered &= not proposer.get("traitor") and helper.canFormMoreRelations(asked)
+    propose = f"DIPLOMACY_PROPOSE_{first}_{partner}"
+    if offered != (propose in legal):
+        raise Stop("diff", f"diplomacy legality ({case})", f"bot offers: {offered}",
+                   f"C++ offers: {propose in legal}")
+    if offered and case not in DIPLOMACY_ALLOWED:
+        raise Stop("diff", f"diplomacy legality ({case})", "both offer it", "rulebook forbids it")
+    if not offered:
+        game.counts[f"diplomacy {case}: both refuse"] += 1
+        return
+    cube = lambda side: f"DIPLOMACY_PICK_TRACK_{side}_" + rng.choice(("(GOLD|MONEY)", "SCIENCE", "MATERIALS"))
+    accept = [propose, "DIPLOMACY_ACCEPT"]
+    if case == "decline":
+        turns = [[propose, "DIPLOMACY_DECLINE", "PASS"]]
+    else:
+        opening = accept + [cube("PROPOSER"), cube("PARTNER")]
+        if case == "break_by_proposer":
+            turns = [opening + ["MOVE", ("to", homes[other]), "MOVE_STOP"]]
+        elif case == "break_by_partner":
+            turns = [opening + ["PASS"], ["MOVE", ("to", middle), "MOVE_STOP"]]
+        else:
+            turns = [opening + ["PASS"]]
+    for number, script in enumerate(turns):
+        while number and game.engine.ask("legal")["player"] != partner:  # others sit out
+            game.script = ["PASS"]
+            game.full_action()
+        game.script = list(script)
+        game.full_action()
+    game.counts[f"diplomacy {case}: matched"] += 1
+    if case.startswith("break"):
+        gamestate = game.table.gamestate()
+        traitors = sorted(p["color"] for p in gamestate["players"].values() if p.get("traitor"))
+        culprit = colors[0] if case == "break_by_proposer" else other
+        if traitors != [culprit]:
+            raise Stop("diff", f"traitor tile ({case})", traitors, culprit)
+
+
+def play(job):
+    seed, allowed, turns, staged, options = job
+    if "random" in options:
+        pick = random.Random(f"options {seed}")
+        options = {o for o in ("rift_off", "community_parts", "community_rep_mod", "galactic_events",
+                               "hyperlanes", "no_pass_order") if pick.random() < 0.25}
+        options |= {pick.choice(("ai_def", "ai_def", "ai_adv", "ai_wa", "ai_random"))}
+    quiet_rendering()
+    patch_bot_bugs()
+    engine = bridge.Engine()
+    result = {"seed": seed, "options": sorted(options), "matched": Counter(), "actions": Counter(), "setup": [], "stop": None}
+    game = None
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            game = Game(seed, allowed, folder, engine, options)
+            result["factions"] = game.factions
+            result["setup"] = game.setup_differences()
+            if staged == "events":
+                place_events(game)
+            if staged is True:  # --stage; a diplomacy case is a string
+                stage(game)
+                game.allowed, turns = {"pass"}, 4
+            if staged in DIPLOMACY_CASES:
+                diplomacy(game, staged)
+                result["matched"] += Counter({k: v for k, v in game.counts.items() if k.startswith("diplomacy ")})
+                turns = 0
+            else:
+                game.start()
+            for _ in range(turns):
+                before = Counter(game.counts)
+                game.full_action()
+                game.table.log.clear()
+                result["matched"] += game.counts - before
+    except Stop as stop:
+        result["stop"] = (stop.kind, stop.field, repr(stop.bot)[:300], repr(stop.cxx)[:300])
+    except Exception as error:
+        result["stop"] = ("error", f"{type(error).__name__}", str(error)[:300], traceback.format_exc()[-600:])
+    finally:
+        engine.close()
+    if game:
+        result.update(tolerated=game.table.tolerated, actions=game.counts, moves=game.moves[-8:], presses=game.table.log[-8:])
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--games", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=1, choices=range(1, 11))
+    parser.add_argument("--turns", type=int, default=100, help="full actions per game at most")
+    parser.add_argument("--actions", default=",".join(FAMILIES))
+    parser.add_argument("--stage", action="store_true",
+                        help="stage battles, then pass: one Combat Phase per game")
+    parser.add_argument("--options", default="",
+                        help="rift_off, community_parts, community_rep_mod, galactic_events, hyperlanes, "
+                             "no_pass_order, ai_adv, ai_wa, ai_random; random = a mix per seed")
+    parser.add_argument("--events", action="store_true",
+                        help="galactic events on, with a Pulsar, Black Hole and Supernova next to homes")
+    parser.add_argument("--diplomacy", action="store_true", help="staged offers, --games seeds per case")
+    parser.add_argument("--json", help="also write every result to this file")
+    args = parser.parse_args()
+    allowed = set(args.actions.split(","))
+    if unknown := allowed - set(FAMILIES):
+        parser.error(f"unknown action families {sorted(unknown)}")
+    options = frozenset(filter(None, args.options.split(",")))
+    jobs = [(seed, allowed, args.turns, args.stage, options) for seed in range(args.seed, args.seed + args.games)]
+    if args.diplomacy:
+        jobs = [(seed, allowed, 0, case, options) for case in DIPLOMACY_CASES
+                for seed, *_ in jobs]
+    if args.events:
+        jobs = [(seed, allowed, turns, "events", options | {"galactic_events"})
+                for seed, allowed, turns, _, options in jobs]
+    with multiprocessing.Pool(args.jobs, maxtasksperchild=1) as pool:
+        results = pool.map(play, jobs, chunksize=1)
+
+    kinds, matched, setup_kinds = {}, Counter(), {}
+    tolerated, sub_actions = Counter(), Counter()
+    for r in results:
+        sub_actions += r.get("actions", Counter())
+        matched += r["matched"]
+        tolerated += r.get("tolerated", Counter())
+        for field, bot, cxx in r["setup"]:
+            setup_kinds.setdefault(re.sub(r"seat\d", "seat*", field), []).append((r["seed"], bot, cxx))
+        if r["stop"]:
+            kind, field, bot, cxx = r["stop"]
+            key = f"{kind} {re.sub(r'seat[0-9]', 'seat*', re.sub(r'[.]\d{3}[.]', '.*.', field))}"
+            key += f" after {family(r['moves'][-1])}" if r.get("moves") else " at start"
+            kinds.setdefault(key, []).append(r)
+            print(f"seed {r['seed']} {r.get('factions')} {kind} {field}\n  bot={bot}\n  c++={cxx}\n"
+                  f"  moves={r.get('moves')}\n  presses={r.get('presses')}")
+        else:
+            print(f"seed {r['seed']} {r.get('factions')} matched to the turn limit")
+    print(f"\n{len(results)} games; C++ actions in fully matched turns: {dict(matched)}")
+    print(f"actions applied before each game's stop: {dict(sub_actions)}")
+    print(f"worked around: {dict(tolerated)}")
+    for title, groups in (("setup differences (C++ new vs bot)", setup_kinds), ("stops", kinds)):
+        print(f"\n{title}:")
+        for key, items in sorted(groups.items(), key=lambda item: -len(item[1])):
+            example = items[0]["seed"] if title == "stops" else items[0]
+            print(f"  {len(items):3} x {key}  (e.g. {example})")
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(results, f, default=str, indent=1)
+
+
+if __name__ == "__main__":
+    main()
