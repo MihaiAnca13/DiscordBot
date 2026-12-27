@@ -207,7 +207,8 @@ def _player(gamestate, seat, base):
         "orbitals": 0, "monoliths": 0, "blueprints": _blueprints(player, base["blueprints"], bool(gamestate.get("community_parts"))),
         "reputation_track": _reputation(gamestate, player), "trade_rate": player["trade_value"],
         "extra_influence_discs": extra, "graveyard_counts": [graveyard["money"] + graveyard["neutral"] + graveyard["orbital"],
-                             graveyard["science"], graveyard["material"]], "eliminated": bool(player.get("eliminated")),
+                             graveyard["science"], graveyard["material"]],
+        "graveyard_gray": graveyard["neutral"], "graveyard_orbital": graveyard["orbital"], "eliminated": bool(player.get("eliminated")),
         "vp_at_elimination": -1, "researched_techs_military": techs["military"],
         "researched_techs_grid": techs["grid"], "researched_techs_nano": techs["nano"],
         "ambassador_tiles_held": 0, "ambassador_tiles_pending_return": 0, "traitor_held": bool(player.get("traitor")),
@@ -269,9 +270,10 @@ def export_state(gamestate, template):
         for ship in sorted(tile["player_ships"], key=lambda s: entry.index(s.split("-")[0])
                            if s.split("-")[0] in entry else len(entry)):
             owner, kind = ship.split("-")
-            if kind == "orb" and owner != "ai" and sum(tile.get("orbital_pop", [])) \
-                    and s["players"][seat_of(gamestate, owner)]["species_id"] == "The Exiles":
-                kind = "sb"  # C++ keeps the Exiles' populated Orbital as a Starbase unit
+            holder = tile.get("owner")  # an Orbital's side is whoever holds the Sector (CombatHelper)
+            if kind == "orb" and holder and sum(tile.get("orbital_pop", [])) \
+                    and s["players"][seat_of(gamestate, holder)]["species_id"] == "The Exiles":
+                kind, owner = "sb", holder  # C++ keeps the Exiles' populated Orbital as a Starbase unit
             if kind in ("orb", "mon"):
                 continue
             if ship not in damage:
@@ -449,8 +451,11 @@ def to_presses(name, gamestate, context):
         yield f"pulsarAction_{position}_{what.lower()}"
     elif name.startswith("BLACK_HOLE_RETURN_"):
         position = BY_COORD[tuple(int(v) for v in name.split("_")[3:])]
-        yield "?blackHoleReturnStart_.*"  # already pressed for a ship that returns at once
-        yield rf"blackHoleFinish_[^_]+_{position}(_.*)?"
+        kind = context["returning"]  # C++'s ship; the bot lets the player pick, and keeps used buttons up
+        waiting = [k for k in seat.get("blackHoleReturn", []) if k.split("_")[1].endswith(f"-{kind}")]
+        if waiting:  # empty when a ship that returns at once has had its button pressed
+            yield rf"?blackHoleReturnStart_(?:{'|'.join(waiting)})_\d+"
+        yield rf"blackHoleFinish_[a-z]+-{kind}_{position}(_.*)?"
     elif name in ("RESEARCH", "REACTION_UPGRADE", "UPGRADE", "REACTION_BUILD", "BUILD", "REACTION_MOVE", "MOVE",
                   "INFLUENCE", "EXPLORE"):
         verb = name.removeprefix("REACTION_").capitalize()
@@ -482,15 +487,19 @@ def to_presses(name, gamestate, context):
         if ship == "starbase" and "orb_parts" in seat:
             ship = "orb"
         slot = int(slot.removeprefix("SLOT"))
+        if part == "Muon Source":  # outside the grid: C++ says slot 0, the bot wants any slot it can list
+            slot = next(i for i, p in enumerate(seat[f"{ship}_parts"]) if p not in ("mus", "shp", "lck"))
         old = seat[f"{ship}_parts"][slot]
         new = "empty" if part == "REMOVE" else next(
             k for k, v in BOT_PARTS.items() if k != "empty" and norm(v["name"]) == norm(part))
         yield rf"upgradeShip_\d+_{ship}_[a-z]+(_partsShown)?"
-        if part == "Muon Source":
-            return  # outside the grid: choosing the ship installs it
+        if part == "Muon Source" and context.get("discovery"):
+            return  # claimed from its tile: choosing the ship installs it
         yield rf"selectOldPart_\d+_{ship}_{old}_[a-z]+_{slot}(_partsShown)?"
         optional = "?" if context.get("discovery") else ""  # a Discovery part installs on slot selection
         yield optional + rf"chooseUpgrade_\d+_{ship}_{old}_{new}(mod)?_{slot}_[a-z]+"
+    elif name.startswith("ARTIFACT_KEY_"):
+        yield f"gain5resource_{name.rsplit('_', 1)[1].lower()}"
     elif name.startswith("INFLUENCE_TO_"):
         yield "addInfluenceStart"
         yield f"addInfluenceFinish_{position_of(*name.split('_')[2:])}"

@@ -4,6 +4,7 @@
 
 `pass` (with upkeep) is a family like the others; trade and colony are the bonus actions.
 """
+import contextlib
 import argparse
 import asyncio
 import copy
@@ -11,6 +12,7 @@ import json
 import multiprocessing
 import random
 import re
+import sys
 import tempfile
 import traceback
 from collections import Counter
@@ -27,6 +29,7 @@ import helpers.GamestateHelper
 import setup.GameInit
 from ai import bridge
 from Buttons.Draft import DraftButtons
+from Buttons.Explore import ExploreButtons
 from Buttons.Influence import InfluenceButtons
 from Buttons.PreGame import PreGameButtons
 from helpers.CombatHelper import Combat
@@ -238,7 +241,16 @@ def patch_bot_bugs():
             target, FactionData.of(player).get("money_trade_ratio", 1) if source == "money" else 1)
         game.update_player(player_helper)
 
+    def fast_dump(value, file, **kwargs):
+        """json.dump encodes in pure Python; json.dumps does the same in C. Half of a game's time."""
+        file.write(json.dumps(value, **kwargs))
+
+    parsed = {}  # the bot parses the same map files hundreds of times per game
+
     def load(self, file, *args, **kwargs):
+        if file.name in parsed:
+            self.properties = dict(parsed[file.name])
+            return
         original(self, file, *args, **kwargs)
         if "tileAdjacencies_" in file.name:  # the 4p/5p tables drop neighbours of 616-622, shifting the edges
             full = Properties()
@@ -246,6 +258,7 @@ def patch_bot_bugs():
                 original(full, complete)
             for position in ("513", *map(str, range(616, 623))):  # "x" is an off-map edge
                 self[position] = ",".join(n if n in self else "x" for n in full[position].data.split(","))
+        parsed[file.name] = dict(self.properties)
 
     def next_initiative(game, pos, repeat=False):
         """Bot bug: once the current ships have retreated, the other side's same initiative is skipped."""
@@ -268,16 +281,117 @@ def patch_bot_bugs():
                 seat["firstPlayer"] = seat["player_name"] == heir
             game.update()
 
+    def partners(game, player):
+        """Bot bug (fixed in PR 425): Relations are offered while the two have Ships in each other's Sectors."""
+        def forbidden(ours, theirs):
+            return any(ours in (present := Combat.findPlayersInTile(game, pos))
+                       and (theirs in present or tile.get("owner") == theirs)
+                       for pos, tile in game.gamestate["board"].items())
+        return [seat for seat in can_form(game, player)
+                if not forbidden(player["color"], color := game.gamestate["players"][seat]["color"])
+                and not forbidden(color, player["color"])]
+
+    can_form = DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed
+    DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed = staticmethod(partners)
+
+    async def start_retreat(game, button_id, interaction):
+        """Bot bug: the retreat penalty waits for the last group to leave, and ignores what stays behind at the
+        same initiative. Attempting to retreat every Ship incurs it (rulebook.md:1475); Starbases and the
+        Exiles' Orbital cannot."""
+        _, pos, color, speed = button_id.split("_")[:4]
+        if FactionData.has(game.getPlayerObjectFromColor(color), "honour_victorious"):
+            return await announce(game, button_id, interaction)
+        game.setRetreatingPenalty = lambda *a: None  # the bot's own rule
+        try:
+            await announce(game, button_id, interaction)
+        finally:
+            del game.setRetreatingPenalty
+        leaving = {int(speed)} | {group for group, owner in game.getRetreatingUnits(pos) if owner == color}
+        ships = Combat.getCombatantShipsBySpeed(game, color, game.gamestate["board"][pos]["player_ships"], pos)
+        if all(ship[0] in leaving and ship[1] not in ("sb", "orb") for ship in ships if ship[0] < 99):
+            game.setRetreatingPenalty(color, pos)
+
+    async def rift_backfire(game, color, interaction, pos, damage, deferEnd=False):
+        """Bot bug: while bombing, one roll backfires once however many Rift dice show a 6; each die does."""
+        sixes = Luck.dice.get(DIE_COLOURS_PINK, []).count(6)
+        if (sys._getframe(1).f_code.co_name == "rollDice" and sixes > 1
+                and game.gamestate["board"][pos].get("currentSpeed") == 1000):
+            damage += sixes - 1
+        await backfire(game, color, interaction, pos, damage, deferEnd=deferEnd)
+
+    backfire, Combat.applyRiftBackfire = Combat.applyRiftBackfire, staticmethod(rift_backfire)
+    announce, Combat.startToRetreatUnits = Combat.startToRetreatUnits, staticmethod(start_retreat)
+
     async def offer_disc(game, channel, pos, colors, message):
         """Bot bug: combat offers a disc on a Black Hole, which its Influence action excludes."""
         if "bh" not in game.gamestate["board"][pos].get("type", ""):
             await offer_influence(game, channel, pos, colors, message)
 
+    def has_generator(player):
+        shrines = player.get("shrine_in_storage")
+        return "wog" in PlayerHelper(player["color"], player).getTechs() or bool(shrines) and not any(shrines[:3])
+
+    @contextlib.contextmanager
+    def every_edge(gamestate, player, positions):
+        """Bot bug: Explore ignores the Wormhole Generator, which needs a wormhole on only one side of the
+        shared edge (rulebook.md:591, 767). Give the player's tiles every edge while the bot works it out."""
+        tiles = [gamestate["board"][t] for t in positions] if has_generator(player) else []
+        edges = [tile["wormholes"] for tile in tiles]
+        for tile in tiles:
+            tile["wormholes"] = list(range(6))
+        try:
+            yield
+        finally:
+            for tile, own in zip(tiles, edges):
+                tile["wormholes"] = own
+
+    def explore_zones(game, player):
+        with every_edge(game.gamestate, player, ExploreButtons.getListOfTilesPlayerIsIn(game, player)):
+            return zones(game, player)
+
+    def own_edge_faces(gamestate, position, player_tiles):
+        """Whether one of the player's tiles has a wormhole on its edge towards the position."""
+        table = "_4p" if gamestate.get("5playerhyperlane") else ""
+        configs = load_properties(f"data/tileAdjacencies{table}.properties")
+        return any(neighbour == position
+                   and (edge + int(gamestate["board"][t]["orientation"]) // 60) % 6 in gamestate["board"][t]["wormholes"]
+                   for t in player_tiles for edge, neighbour in enumerate(configs.get(t)[0].split(",")))
+
+    def orientations(drawer, tile_id, position, player_tiles, view, player):
+        if not (has_generator(player) and own_edge_faces(drawer.gamestate, position, player_tiles)):
+            with every_edge(drawer.gamestate, player, player_tiles):  # so only the new tile's edge decides
+                return rotations(drawer, tile_id, position, player_tiles, view, player)
+        # the player's own wormhole connects every rotation; one button per distinct set of edges, as the bot does
+        with open("data/sectors.json") as f:
+            tile = json.load(f)[tile_id]
+        distinct = {}
+        for turn in range(6):
+            edges = frozenset((edge + turn) % 6 for edge in tile["wormholes"])
+            distinct.setdefault((edges, turn if tile.get("type") == "nebula" else 0), 60 * turn)
+        for rotation in distinct.values():
+            view.add_item(discord.ui.Button(label=f"Rotate {rotation}",
+                                 custom_id=f"FCID{player['color']}_placeTile_{position}_{tile_id}_{rotation}"))
+        return view, None
+
+    rotations, DrawHelper.draw_possible_oritentations = DrawHelper.draw_possible_oritentations, orientations
+
+    def finish_setup(game):
+        """Bot bug: starting ships are never entered in the Sector's entry order (rulebook.md:1439)."""
+        problem = setup_finished(game)
+        for tile_position, tile in game.gamestate["board"].items():
+            for color in {ship.split("-")[0] for ship in tile.get("player_ships", [])} - {"ai"}:
+                game.noteUnitEntry(color, tile_position)
+        game.update()
+        return problem
+
+    setup_finished, GamestateHelper.setup_finished = GamestateHelper.setup_finished, finish_setup
+    zones, ExploreButtons.getTilesToExplore = ExploreButtons.getTilesToExplore, staticmethod(explore_zones)
     offer_influence, InfluenceButtons.offerInfluenceDisc = InfluenceButtons.offerInfluenceDisc, staticmethod(offer_disc)
     eliminate_player, InfluenceButtons.eliminatePlayer = InfluenceButtons.eliminatePlayer, staticmethod(eliminate)
     ordered, Combat.nextInitiative = Combat.nextInitiative, staticmethod(next_initiative)
     TurnButtons.tradeAtRatio = staticmethod(trade_at_ratio)
     original, Properties.load = Properties.load, load
+    json.dump = fast_dump
 
 
 def draw_factions(rng):
@@ -323,7 +437,7 @@ def family(name):
         return "events"
     if name.startswith(("RECLAIM", "RETURN_CUBE")):
         return "influence"
-    if name.startswith("SHRINE_"):
+    if name.startswith(("SHRINE_", "ARTIFACT_KEY")):
         return "research"
     if name.startswith("GAIN_3"):
         return "explore"
@@ -352,7 +466,7 @@ class Game:
         factions = draw_factions(self.rng)
         self.table = Table(folder, seed, factions, options)
         self.engine, self.allowed = engine, allowed
-        self.counts = Counter()
+        self.counts, self.kinds = Counter(), Counter()
         self.moves, self.script = [], []
         gamestate = self.table.gamestate()
         species = [bridge.SPECIES[gamestate["players"][str(i)]["name"]] for i in range(1, 5)]
@@ -400,11 +514,22 @@ class Game:
 
     def apply(self, action, name):
         self.moves.append(name)
+        self.kinds[re.sub(r"_?-?\d+", "", name)] += 1  # coverage, read from --json
         self.engine.ask("apply", id=action)
 
     def legal_set(self, what, bot, cxx):
         if bot != cxx:
             raise Stop("diff", f"legal {what}", sorted(bot - cxx), sorted(cxx - bot))
+
+    def returning_ship(self, seat):
+        """The kind of ship C++ is bringing back from a Black Hole."""
+        state = self.engine.ask("dump")["state"]
+        units = state["unit_registry"]
+        at_once = state["black_hole_unit"]
+        unit = units[at_once] if at_once != 255 else next(
+            u for u in units if u["player_id"] == seat and u["return_round"] == state["current_round"]
+            and u["sector_id"] in (997, 998))
+        return bridge.SHIP_ABBREVIATIONS[unit["type"]]
 
     def full_action(self):
         legal = self.engine.ask("legal")
@@ -435,6 +560,8 @@ class Game:
             elif name.startswith("MOVE_UNIT"):
                 self.move_step(action, name, context)
             else:
+                if name.startswith("BLACK_HOLE_RETURN"):
+                    context["returning"] = self.returning_ship(seat)
                 if not name.endswith("_STOP"):
                     presser = legal["player"]  # in diplomacy the partner answers
                     for pattern in bridge.to_presses(name, self.table.gamestate(), context):
@@ -618,10 +745,10 @@ class Game:
             self.table.press("endTurn", seat)
         helper = GamestateHelper(None, self.table.game_id)
         player = PlayerHelper(str(seat + 1), helper.gamestate["players"][str(seat + 1)])
-        if (context.get("verb") in ("Move", "Upgrade") and not context["free"]
+        if (context.get("verb") == "Upgrade" and not context["free"]
                 and player.stats["influence_discs"] == context["discs"]):
-            # bot bug: a Move that ends where it began, or an Upgrade that only removes parts, costs no disc
-            self.table.tolerated["no disc for a move in place or a removal-only upgrade"] += 1
+            # bot bug: an Upgrade that only removes parts costs no disc (fixed in PR 425)
+            self.table.tolerated["no disc for a removal-only upgrade"] += 1
             player.spend_influence_on_action(context["verb"].lower())
             helper.update_player(player)
 
@@ -674,6 +801,8 @@ class Game:
             self.apply(action, name)
         self.supernovas(supernova)
         self.counts["upkeep"] += 1
+        self.kinds["SUPERNOVA_EXPLODED"] += sum(t.get("type") == "supernovaExploded" and t["sector"] in exploding
+                                               for t in self.table.gamestate()["board"].values())
         if self.engine.ask("legal")["terminal"]:
             self.compare(ignore=("current_player", "phase"))
             self.compare_scores()
@@ -783,6 +912,7 @@ class Fight:
             state = dump["state"]
             if state["current_phase"] != "combat":
                 self.take_empty_discs()
+                self.keep_rift_dice()
                 self.complete_retreats()  # C++ has nothing left to fight; the bot may still hold a retreat
                 left = {c: f for c, f in Luck.dice.items() if f and not self.popped}
                 if left and not all(self.one_sided(position) for position in self.rolled):
@@ -850,8 +980,20 @@ class Fight:
 
     def keep_rift_dice(self):
         """A Rift die that hits or backfires cannot be rerolled; the bot still asks Lyra to resolve it."""
-        for body, _ in list(self.prompts(r"resolveLyraRiftRoll_\d+_[a-z]+_[1456]_.*")):
-            self.press_as(body, body.split("_")[2])
+        waiting = [body for body, _ in self.prompts(r"resolveLyraRiftRoll_\d+_[a-z]+_[1456]_.*")]
+        # Bot bug: bombing splits a 6 into three hits, and Lyra's path lets each of them backfire.
+        splits = sorted((b for b in waiting if b.split("_")[3:5] == ["6", "1000"]), key=lambda b: int(b.split("_")[6]))
+        if extra := [b for i, b in enumerate(splits) if i % 3]:
+            helper = GamestateHelper(None, self.table.game_id)
+            for body in extra:
+                tile = helper.gamestate["board"][body.split("_")[1]]
+                if tile.get("pendingRiftDice", {}).pop(body.split("_")[6], None):
+                    tile["unresolvedHits"] = max(tile.get("unresolvedHits", 0) - 1, 0)
+            helper.update()
+            self.table.tolerated["a bombing Rift 6 backfiring three times for Lyra"] += 1
+        for body in waiting:
+            if body not in extra:
+                self.press_as(body, body.split("_")[2])
 
     def complete_retreats(self):
         """The bot asks for the destination when the ships' turn comes round again; C++ took it up front."""
@@ -861,6 +1003,10 @@ class Fight:
                     rf"finishRetreatingUnits_{origin}_{color}_{speed}_{destination}")), None)
                 if prompt:
                     self.press_as(prompt, color)
+                    del self.retreats[color, speed]
+                    break
+                ships = self.table.gamestate()["board"][origin]["player_ships"]
+                if not any(ship.startswith(f"{color}-") for ship in ships):  # destroyed before it could leave
                     del self.retreats[color, speed]
                     break
                 # C++ has moved the ships: ships without weapons still stand between the bot and that turn
@@ -874,7 +1020,21 @@ class Fight:
                 if sum(map(len, Luck.dice.values())) != dice:
                     raise Stop("diff", "combat battle order", roll[0], f"{color} to leave {origin}")
 
+    def resolve_stalemates(self):
+        """C++ destroys the unarmed attacker after 20 idle rounds (rulebook.md:1429); the bot has a button."""
+        units = self.engine.ask("dump")["state"]
+        for custom_id, _ in list(self.table.offered()):
+            button = re.fullmatch(r"FCID([a-z]+)_(resolveStalemate_(\d+)_[a-z]+)", custom_id)
+            if not button:
+                continue
+            seat = bridge.seat_of(self.table.gamestate(), button[1])
+            left = any(u["player_id"] == seat and self.position(units, u["sector_id"]) == button[3]
+                       for u in units["unit_registry"] if u["sector_id"] != 999)
+            if not left:
+                self.press_as(re.escape(button[2]), button[1])
+
     def compare_ships(self):
+        self.resolve_stalemates()
         self.keep_rift_dice()
         self.take_forced_hits()
         self.complete_retreats()
@@ -911,7 +1071,7 @@ class Fight:
     def pass_unarmed(self, state, combat, color):
         """The bot asks ships without weapons to roll before it moves on; C++ skips them.
 
-        Returns the bot's initiative for the ships C++ is asking about."""
+        Returns the battle's position and the bot's initiative for the ships C++ is asking about."""
         position = self.position(state, combat["active_sector_id"])
         helper = GamestateHelper(None, self.table.game_id)
         ship = bridge.SHIP_ABBREVIATIONS[combat["active_ship_type"]]
@@ -925,18 +1085,12 @@ class Fight:
             self.press_as(re.escape(prompt[0]), prompt[0].split("_")[2])
             if any(Luck.dice.values()):
                 raise Stop("diff", "combat battle order", prompt[0], f"{color} {ship} to act")
-        return speed
+        return position, speed
 
     def roll(self, state, combat, actions):
         shooter = self.color(combat["pending_target_group_player"])
         ship = bridge.SHIP_ABBREVIATIONS[combat["pending_target_group_type"]]
         index = next(i for i in range(combat["pending_die_count"]) if combat["pending_die_values"][i] == 0)
-        present = {u["player_id"] for u in state["unit_registry"] if u["sector_id"] == combat["active_sector_id"]}
-        if not combat["pending_dice_pop_attack"] and len(present) < 2:
-            # Engine bug: the winner keeps being asked to fire until the engagement round ends.
-            self.compare_ships()
-            self.table.tolerated["C++ rolled for a battle with no enemy left"] += 1
-            return self.apply(actions, "COMBAT_ROLL_1")
         colour = combat["pending_die_colors"][index]
         pop = combat["pop_attack_sector_id"] if combat["pending_dice_pop_attack"] else None
         if pop != self.popped:
@@ -1003,8 +1157,8 @@ class Fight:
         if "COMBAT_ATTACK" in names:
             retreats = [n for n in names if n.startswith("COMBAT_RETREAT_TO_")]
             color = self.color(combat["pending_player"])
-            speed = self.pass_unarmed(state, combat, color) if retreats else None
-            prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_\d+_{color}_{speed}")), None)
+            position, speed = self.pass_unarmed(state, combat, color) if retreats else (None, None)
+            prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_{position}_{color}_{speed}")), None)
             if retreats and rng.random() < 0.15:
                 if not prompt:
                     raise Stop("diff", "combat: bot offers no retreat", None, f"{color} {retreats}")
@@ -1055,6 +1209,7 @@ class Fight:
             self.press_as(rf"killPop_{position}_{cube}(adv)?(_\d+)?", attacker)
             return self.apply(actions, name)
         if "COMBAT_INFLUENCE_YES" in names or "COMBAT_DISCOVERY_VP" in names:
+            self.complete_retreats()  # the battle's end waits on the bot's last retreat
             self.take_empty_discs()
         if "COMBAT_INFLUENCE_YES" in names:
             position = self.position(state, combat["influence_decision_sector"])
@@ -1088,6 +1243,13 @@ class Fight:
         order = [f"COMBAT_SHIP_ORDER_{bridge.UNIT_TYPES[kind]}".upper() for _, kind, _ in ships]
         return min(names, key=lambda n: order.index(n.upper()) if n.upper() in order else len(order))
 
+    @staticmethod
+    def alive(tile, target):
+        """Whether an assignHitTo button's ship (colour-kind[:slot]) is still there."""
+        ship, _, slot = target.partition(":")
+        slots = ship_damage_slots(tile, ship)
+        return slots[int(slot)] is not None if slot else any(d is not None for d in slots)
+
     def target(self, state, combat, actions):
         die = combat["pending_die_index"]
         face = shown = combat["pending_die_values"][die]
@@ -1102,6 +1264,18 @@ class Fight:
         damage = (1, 2, 3, 4)[combat["pending_die_colors"][die]] if combat["pending_die_colors"][die] < 4 else r"\d+"
         if combat["pending_split_damage"]:  # Antimatter Splitter: both sides ask one point at a time
             damage = 1
+        # C++ has already applied the earlier dice that could hit one ship only: press the bot's buttons for them
+        for i in range(die):
+            face_before = combat["pending_die_values"][i]
+            if combat["pending_die_colors"][i] == DIE_COLOURS_PINK:
+                face_before = next(bot for bot, cxx in RIFT_FACES.items() if cxx == face_before)
+            waiting = list(self.prompts(rf"assignHitTo_\d+_{shooter}_[a-z]+-[a-z]+(:\d+)?_{face_before}_\d+(_.*)?"))
+            tile = self.table.gamestate()["board"][self.position(state, combat["active_sector_id"])]
+            for body, message in waiting:
+                alive = [b for b, m in waiting if m is message and self.alive(tile, b.split("_")[3])]
+                if alive == [body]:  # one live ship to hit: C++ did not ask
+                    self.press_as(re.escape(body), shooter)
+                    break
         buttons = {}
         found = list(self.prompts(rf"assignHitTo_\d+_{shooter}_[a-z]+-[a-z]+(:\d+)?_{shown}_{damage}(_.*)?"))
         tile = self.table.gamestate()["board"][self.position(state, combat["active_sector_id"])]
@@ -1196,12 +1370,18 @@ def place_events(game):
     helper = GamestateHelper(None, game.table.game_id)
     gamestate, rng = helper.gamestate, game.rng
     players = list(gamestate["players"].values())
+    positions = Properties()  # hyperlanes take some positions off the map (GamestateHelper.add_tile)
+    with open(f"data/tileAdjacencies{'_4p' if gamestate.get('5playerhyperlane') else ''}.properties", "rb") as f:
+        positions.load(f)
     sectors = [rng.choice((393, 394)), rng.choice((396, 399)), rng.choice((397, 398))]
-    for player, sector in zip(rng.sample(players, 3), sectors):
+    owners = rng.sample(players, 3)
+    if owners[0]["color"] == gamestate["activePlayerColor"][0]:
+        owners.reverse()  # the first turn's buttons are already posted, without a Pulsar action
+    for player, sector in zip(owners, sectors):
         home = next(pos for pos, t in gamestate["board"].items() if t["sector"] == player["home_planet"])
         q, r = bridge.POSITIONS[home]
         free = sorted(bridge.BY_COORD[q + a, r + b] for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, -1), (-1, 1))
-                      if (q + a, r + b) in bridge.BY_COORD
+                      if (q + a, r + b) in bridge.BY_COORD and positions.get(bridge.BY_COORD[q + a, r + b])
                       and gamestate["board"].get(bridge.BY_COORD[q + a, r + b], {"sector": "back"})["sector"]
                       .endswith("back"))
         if not free:
@@ -1405,7 +1585,7 @@ def play(job):
     finally:
         engine.close()
     if game:
-        result.update(tolerated=game.table.tolerated, actions=game.counts, moves=game.moves[-8:], presses=game.table.log[-8:])
+        result.update(tolerated=game.table.tolerated, actions=game.counts, kinds=game.kinds, moves=game.moves[-8:], presses=game.table.log[-8:])
     return result
 
 
@@ -1413,7 +1593,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--games", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, default=1, choices=range(1, 11))
+    parser.add_argument("--jobs", type=int, default=1, choices=range(1, 17))
     parser.add_argument("--turns", type=int, default=100, help="full actions per game at most")
     parser.add_argument("--actions", default=",".join(FAMILIES))
     parser.add_argument("--stage", action="store_true",
