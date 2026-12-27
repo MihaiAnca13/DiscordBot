@@ -12,7 +12,7 @@ from pathlib import Path
 from helpers import FactionData
 from helpers.ShipHelper import PlayerShip, ship_damage_slots
 
-CXX = Path(os.environ.get("ECLIPSE_CXX", Path(__file__).resolve().parents[2] / "open_spiel_eclipse_az"))
+CXX = Path(os.environ.get("ECLIPSE_CXX", Path(__file__).resolve().parents[2] / "open_spiel_eclipse"))
 ENGINE = CXX / "open_spiel/games/eclipse"
 
 
@@ -401,7 +401,7 @@ def differences(bot, cxx, path=""):
 class Engine:
     """The az/serve process. Dies loudly with the last request when the engine aborts."""
 
-    def __init__(self, binary=CXX / "az/build_serve/serve"):
+    def __init__(self, binary=CXX / "az/build/serve"):
         self.process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
 
