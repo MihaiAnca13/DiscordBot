@@ -486,6 +486,8 @@ def patch_bot_bugs():
         if "entryOrder" in tile:
             ships = {unit.split("-")[0] for unit in tile.get("player_ships", []) if not is_structure(game, unit, position)}
             tile["entryOrder"] = [color for color in tile["entryOrder"] if color in ships]
+            # an Exiles Orbital that got its cube back is a Ship again
+            tile["entryOrder"] += sorted(ships - {"ai", *tile["entryOrder"]})
 
     add_units, GamestateHelper.add_units = GamestateHelper.add_units, add_ships
     prune, GamestateHelper.pruneEntryOrder = GamestateHelper.pruneEntryOrder, prune_to_ships
@@ -1170,7 +1172,7 @@ class Fight:
     def rift_buttons(self, faces):
         """Lyra's buttons for Rift dice still waiting on her; an answered die's button can stay on screen."""
         board = self.table.gamestate()["board"]
-        return [body for body, _ in self.prompts(rf"resolveLyraRiftRoll_\d+_[a-z]+_{faces}_.*")
+        return [body for body, _ in self.prompts(rf"resolveLyraRiftRoll_\d+[bc]?_[a-z]+_{faces}_.*")
                 if body.split("_")[6] in board[body.split("_")[1]].get("pendingRiftDice", {})]
 
     def keep_rift_dice(self):
@@ -1369,7 +1371,7 @@ class Fight:
 
     def decline_unpayable(self):
         """Offers outlive the last colony ship or enemy and hold up the battle; C++ no longer asks."""
-        for button, _ in list(self.prompts(r"lyraDecline_\d+_\d+")):
+        for button, _ in list(self.prompts(r"lyraDecline_\d+[bc]?_\d+")):
             _, position, token = button.split("_")
             gamestate = self.table.gamestate()
             entry = gamestate["board"][position].get("lyraRerollPending", {}).get(token)
@@ -1433,13 +1435,13 @@ class Fight:
                 self.table.tolerated["no Lyra reroll offered once the roll has won the battle"] += 1
                 return self.apply(actions, "COMBAT_KEEP_DIE")
             if rift:  # the bot keeps a Rift die with its own button
-                button = next((p for p, _ in self.prompts(rf"resolveLyraRiftRoll_\d+_{color}_[23]_.*")), None)
+                button = next((p for p, _ in self.prompts(rf"resolveLyraRiftRoll_\d+[bc]?_{color}_[23]_.*")), None)
                 if button:
                     self.press_as(button, color)
                     return self.apply(actions, "COMBAT_KEEP_DIE")
             if rift and "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
                 return self.reroll(state, combat, actions, color, rift)
-            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
+            waiting = list(self.prompts(r"lyraDecline_\d+[bc]?_\d+"))
             if not waiting:
                 raise Stop("diff", "combat: bot offers no Lyra reroll", None, color)
             if "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
@@ -1501,8 +1503,8 @@ class Fight:
         die = combat["pending_die_index"]
         colour = combat["pending_die_colors"][die]
         if rift:  # the reroll button sits beside the one that keeps this miss
-            kept = next((m for _, m in self.prompts(rf"resolveLyraRiftRoll_\d+_{color}_[23]_.*")), None)
-            button = next((b for b, m in self.prompts(rf"rerollDie_\d+_{color}_\d+_pink_.*") if m is kept), None)
+            kept = next((m for _, m in self.prompts(rf"resolveLyraRiftRoll_\d+[bc]?_{color}_[23]_.*")), None)
+            button = next((b for b, m in self.prompts(rf"rerollDie_\d+[bc]?_{color}_\d+_pink_.*") if m is kept), None)
         else:
             position = self.position(state, combat["pop_attack_sector_id" if combat["pending_dice_pop_attack"]
                                                    else "active_sector_id"])
@@ -1556,7 +1558,7 @@ class Fight:
             face_before = combat["pending_die_values"][i]
             if combat["pending_die_colors"][i] == DIE_COLOURS_PINK:
                 face_before = next(bot for bot, cxx in RIFT_FACES.items() if cxx == face_before)
-            waiting = list(self.prompts(rf"assignHitTo_\d+_{shooter}_[a-z]+-[a-z]+(:\d+)?_{face_before}_\d+(_.*)?"))
+            waiting = list(self.prompts(rf"assignHitTo_\d+[bc]?_{shooter}_[a-z]+-[a-z]+(:\d+)?_{face_before}_\d+(_.*)?"))
             tile = self.table.gamestate()["board"][self.position(state, combat["active_sector_id"])]
             for body, message in waiting:
                 alive = [b for b, m in waiting if m is message and self.alive(tile, b.split("_")[3])]
@@ -1564,7 +1566,7 @@ class Fight:
                     self.press_as(re.escape(body), shooter)
                     break
         buttons = {}
-        found = list(self.prompts(rf"assignHitTo_\d+_{shooter}_[a-z]+-[a-z]+(:\d+)?_{shown}_{damage}(_.*)?"))
+        found = list(self.prompts(rf"assignHitTo_\d+[bc]?_{shooter}_[a-z]+-[a-z]+(:\d+)?_{shown}_{damage}(_.*)?"))
         tile = self.table.gamestate()["board"][self.position(state, combat["active_sector_id"])]
         present = {s.removesuffix("adv") for s in tile["player_ships"]}
         found = [(b, m) for b, m in found if b.split("_")[3].split(":")[0].removesuffix("adv") in present]
