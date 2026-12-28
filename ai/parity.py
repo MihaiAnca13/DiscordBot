@@ -518,6 +518,85 @@ def patch_bot_bugs():
 
     unowned, Combat.findUnownedTilesToTakeOver = Combat.findUnownedTilesToTakeOver, staticmethod(takeable)
 
+    def population_gone(game, pos):
+        """rulebook.md:1490: each Population Cube counts, including later planets of the same type."""
+        tile = game.gamestate["board"][pos]
+        return not any(any(cubes) for key, cubes in tile.items() if "pop" in key and isinstance(cubes, list))
+
+    GamestateHelper.is_population_gone = population_gone
+
+    add_disc_tile = GamestateHelper.addDiscTile
+    explore_existing_discovery = DiscoveryTileButtons.exploreDiscoveryTile
+    clear_existing_discovery = DiscoveryTileButtons.clearPendingResolution
+    discovery_channels = {}
+
+    def add_disc(game, tile):
+        if tile in game.gamestate.get("pendingDiscoveryPrompts", {}):
+            # rulebook.md:428, 967: Ancient Labs and Magellan each draw a tile, even on the same Sector.
+            queued = game.gamestate.setdefault("queuedDiscoveryAdds", {})
+            queued[tile] = queued.get(tile, 0) + 1
+            game.update()
+            return
+        add_disc_tile(game, tile)
+
+    async def explore_discovery(game, tile, interaction, player):
+        queued = game.gamestate.get("queuedDiscoveryAdds", {})
+        if not queued.get(tile) or tile not in game.gamestate.get("pendingDiscoveryPrompts", {}):
+            return await explore_existing_discovery(game, tile, interaction, player)
+        queued[tile] -= 1
+        if not queued[tile]:
+            del queued[tile]
+        disc = game.getNextDiscTile(tile)
+        with open("data/discoverytiles.json") as f:
+            disc_name = json.load(f)[disc]["name"]
+        color = player["color"]
+        msg = (f"{player['player_name']} you explored a discovery tile and found a {disc_name}. "
+               "You may keep it for 2 points at the end of the game or use it for its ability.")
+        buttons = [
+            {"label": "Use it for its ability", "style": discord.ButtonStyle.green.value,
+             "custom_id": f"FCID{color}_usedDiscForAbility_{disc}_{tile}"},
+            {"label": "Get 2 Points", "style": discord.ButtonStyle.red.value,
+             "custom_id": f"FCID{color}_keepDiscForPoints_{tile}"}]
+        game.gamestate.setdefault("queuedDiscoveryPrompts", {}).setdefault(tile, []).append(
+            {"content": msg, "buttons": buttons, "color": color})
+        discovery_channels[game.game_id] = interaction.channel
+        game.update()
+        return True
+
+    def clear_discovery(game, tile):
+        had_prompt = tile in game.gamestate.get("pendingDiscoveryPrompts", {})
+        clear_existing_discovery(game, tile)
+        if not had_prompt:
+            return
+
+        async def promote():
+            helper = GamestateHelper(None, game.game_id)
+            queue = helper.gamestate.get("queuedDiscoveryPrompts", {}).get(tile)
+            if not queue or tile in helper.gamestate.get("pendingDiscoveryPrompts", {}):
+                return
+            prompt = queue.pop(0)
+            if not queue:
+                del helper.gamestate["queuedDiscoveryPrompts"][tile]
+            helper.gamestate.setdefault("pendingDiscoveryResolutions", {})[tile] = prompt["color"]
+            helper.gamestate.setdefault("pendingDiscoveryPrompts", {})[tile] = {
+                "content": prompt["content"], "buttons": prompt["buttons"]}
+            helper.update()
+            view = discord.ui.View()
+            for button in prompt["buttons"]:
+                view.add_item(discord.ui.Button(label=button["label"],
+                                                style=discord.ButtonStyle(button["style"]),
+                                                custom_id=button["custom_id"]))
+            message = await discovery_channels[game.game_id].send(prompt["content"], view=view)
+            helper = GamestateHelper(None, game.game_id)
+            helper.gamestate["pendingDiscoveryPrompts"][tile]["message_id"] = message.id
+            helper.update()
+
+        asyncio.create_task(promote())
+
+    GamestateHelper.addDiscTile = add_disc
+    DiscoveryTileButtons.exploreDiscoveryTile = staticmethod(explore_discovery)
+    DiscoveryTileButtons.clearPendingResolution = staticmethod(clear_discovery)
+
     gainable = DiscoveryTileButtons.can_gain_tech
     DiscoveryTileButtons.can_gain_tech = staticmethod(no_rare_tech)
     original, Properties.load = Properties.load, load
@@ -694,6 +773,9 @@ class Game:
                     context["returning"] = self.returning_ship(seat)
                 if name == "EXPLORE_DISCOVERY_VP":
                     self.count_lost_home_offer(seat)
+                if name.startswith("DIPLOMACY_PROPOSE") and "moving" in context:
+                    # C++ allows diplomacy between hex steps; the bot moves a ship in one press.
+                    self.finish_move(self.engine.ask("dump")["state"], context)
                 if not name.endswith("_STOP"):
                     presser = legal["player"]  # in diplomacy the partner answers
                     for pattern in bridge.to_presses(name, self.table.gamestate(), context):
@@ -912,6 +994,19 @@ class Game:
             for tile in helper.gamestate["board"].values():
                 tile.pop("damage_tracker", None)
             helper.update()
+            if (all(p["eliminated"] for p in self.engine.ask("dump")["state"]["players"])
+                    and self.engine.ask("legal")["terminal"]):
+                # C++ marks an all-eliminated game over as round 9 at once; run the bot's cleanup, then
+                # take its random tech draw as the referee's, as normal upkeep does.
+                self.table.press("runUpkeep", 0)
+                dump = self.engine.ask("dump")
+                bot_state = bridge.export_state(self.table.gamestate(), self.template)["state"]
+                dump["state"]["tech_bag"] = bot_state["tech_bag"]
+                dump["state"]["tech_tray"] = bot_state["tech_tray"]
+                self.engine.ask("load", state=dump)
+                self.compare(ignore=("phase", "current_player", "round"))
+                self.compare_scores()
+                raise Stop("end", "all players eliminated, equal scores")
             self.compare(ignore=("phase", "current_player"))
             state, legal = self.engine.ask("dump"), self.engine.ask("legal")
         for color in self.table.gamestate().get("peopleToCheckWith", []):
@@ -947,7 +1042,8 @@ class Game:
         self.kinds["SUPERNOVA_EXPLODED"] += len(exploding) - sum(t.get("type") == "supernova"
                                                                for t in self.table.gamestate()["board"].values())
         if self.engine.ask("legal")["terminal"]:
-            self.compare(ignore=("current_player", "phase"))
+            all_out = all(p["eliminated"] for p in self.engine.ask("dump")["state"]["players"])
+            self.compare(ignore=("current_player", "phase", "round") if all_out else ("current_player", "phase"))
             self.compare_scores()
             raise Stop("end", "both games reached the end with equal scores")
         self.compare()
