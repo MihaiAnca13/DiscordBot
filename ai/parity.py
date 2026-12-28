@@ -220,7 +220,7 @@ class Table:
 
 
 def patch_bot_bugs():
-    """In memory only: fix the arrival order, and let the bot do C++'s free-standing trades."""
+    """In memory only: let the bot do C++'s free-standing trades."""
     async def trade_at_ratio(game, player, player_helper, interaction, button_id):
         _, source, target = button_id.split("_")[:3]
         price = FactionData.trade_value(player, source)
@@ -248,71 +248,11 @@ def patch_bot_bugs():
 
     TurnButtons.tradeAtRatio = staticmethod(trade_at_ratio)
 
-    def by_arrival(game, pos):
-        """rulebook.md:1439: the bot takes the ship list's order as arrival order, but removing a
-        ship drops the colour's oldest entry, so a first comer can end up listed last (the attacker)."""
-        order = game.getCombatEntryOrder(pos)
-        return sorted(listed(game, pos),  # the NPCs were there first, whatever the bot's order says
-                      key=lambda color: order.index(color) if color != "ai" and color in order else -1)
-
-    listed, Combat.findPlayersInTile = Combat.findPlayersInTile, staticmethod(by_arrival)
-
-    def pairing(game, pos):
-        """rulebook.md:1304: the player controlling the Sector always defends and battles last."""
-        sides = Combat.findSidesInTile(game, pos)
-        owner = game.gamestate["board"][pos].get("owner")
-        sides = sorted(sides, key=lambda side: 0 if "ai" in side else 1 if owner in side else 2)[-2:]
-        if len(sides) == 2 and "anc" in Combat.findShipTypesInTile(game, pos):
-            for ancients, other in ((0, 1), (1, 0)):
-                if "ai" in sides[ancients]:
-                    allies = [color for color in sides[other]
-                              if not FactionData.has(game.getPlayerObjectFromColor(color), "may_not_fight_ancients")]
-                    if allies:
-                        sides[other] = allies
-        return sides
-
-    Combat.currentPairing = staticmethod(pairing)
-
-    def is_structure(game, unit, position):
-        color, kind = unit.split("-")[:2]
-        return kind == "mon" or kind == "orb" and not (FactionData.has(
-            game.getPlayerObjectFromColor(color), "orbital_pop_ships") and Combat.exile_orbital_exists(game, position))
-
-    def add_ships(game, unit_list, position):
-        """rulebook.md:1439: the bot also dates a player's entry from their Monolith or Orbital."""
-        prune_to_ships(game, position)  # an Orbital that lost its cube no longer dates its owner
-        order = list(game.gamestate["board"][position].get("entryOrder", []))
-        add_units(game, unit_list, position)
-        if all(is_structure(game, unit, position) for unit in unit_list):
-            game.gamestate["board"][position]["entryOrder"] = order
-            game.update()
-
-    def prune_to_ships(game, position):
-        prune(game, position)
-        tile = game.gamestate["board"].get(position, {})
-        if "entryOrder" in tile:
-            ships = {unit.split("-")[0] for unit in tile.get("player_ships", []) if not is_structure(game, unit, position)}
-            tile["entryOrder"] = [color for color in tile["entryOrder"] if color in ships]
-            # an Exiles Orbital that got its cube back is a Ship again
-            tile["entryOrder"] += sorted(ships - {"ai", *tile["entryOrder"]})
-
-    add_units, GamestateHelper.add_units = GamestateHelper.add_units, add_ships
-    prune, GamestateHelper.pruneEntryOrder = GamestateHelper.pruneEntryOrder, prune_to_ships
-
     def endless(game, pos):
         """The bot lets an unarmed ship and a foe too weak to beat its repairs fight for ever; C++ stops at 200 rounds."""
         return stalemate(game, pos) or game.gamestate["board"][pos].get("engagementRound", 0) > 200
 
     stalemate, Combat.canResolveStalemate = Combat.canResolveStalemate, staticmethod(endless)
-
-    def destroy(game, target, position, destroyer):
-        gained = destroy_ship(game, target, position, destroyer)
-        if "orb" in target:  # without its cube the Orbital is no Ship: a new cube arrives anew
-            prune_to_ships(game, position)
-            game.update()
-        return gained
-
-    destroy_ship, GamestateHelper.destroy_ship = GamestateHelper.destroy_ship, destroy
 
     original, Properties.load = Properties.load, load
     json.dump = fast_dump
