@@ -466,16 +466,17 @@ def patch_bot_bugs():
 
     add_tile, GamestateHelper.add_tile = GamestateHelper.add_tile, one_of_each_guardian
 
-    def is_structure(game, unit):
+    def is_structure(game, unit, position):
         color, kind = unit.split("-")[:2]
-        return kind == "mon" or kind == "orb" and not FactionData.has(
-            game.getPlayerObjectFromColor(color), "orbital_pop_ships")
+        return kind == "mon" or kind == "orb" and not (FactionData.has(
+            game.getPlayerObjectFromColor(color), "orbital_pop_ships") and Combat.exile_orbital_exists(game, position))
 
     def add_ships(game, unit_list, position):
         """rulebook.md:1439: the bot also dates a player's entry from their Monolith or Orbital."""
+        prune_to_ships(game, position)  # an Orbital that lost its cube no longer dates its owner
         order = list(game.gamestate["board"][position].get("entryOrder", []))
         add_units(game, unit_list, position)
-        if all(is_structure(game, unit) for unit in unit_list):
+        if all(is_structure(game, unit, position) for unit in unit_list):
             game.gamestate["board"][position]["entryOrder"] = order
             game.update()
 
@@ -483,11 +484,39 @@ def patch_bot_bugs():
         prune(game, position)
         tile = game.gamestate["board"].get(position, {})
         if "entryOrder" in tile:
-            ships = {unit.split("-")[0] for unit in tile.get("player_ships", []) if not is_structure(game, unit)}
+            ships = {unit.split("-")[0] for unit in tile.get("player_ships", []) if not is_structure(game, unit, position)}
             tile["entryOrder"] = [color for color in tile["entryOrder"] if color in ships]
 
     add_units, GamestateHelper.add_units = GamestateHelper.add_units, add_ships
     prune, GamestateHelper.pruneEntryOrder = GamestateHelper.pruneEntryOrder, prune_to_ships
+
+    def retreat_tiles(game, pos, color):
+        """Bot bug: retreats ignore the shrines' Wormhole Generator (rulebook.md:767, 1381)."""
+        player = game.getPlayerObjectFromColor(color)
+        extra = has_generator(player) and "wog" not in PlayerHelper(color, player).getTechs()
+        if extra:
+            player["nano_tech"].append("wog")
+        try:
+            return ways_out(game, pos, color)
+        finally:
+            if extra:
+                player["nano_tech"].remove("wog")
+
+    ways_out, Combat.getRetreatTiles = Combat.getRetreatTiles, staticmethod(retreat_tiles)
+
+    def takeable(game):
+        """Bot bug: int() of the Exploded Supernova's sector name breaks every pass once a Ship is there."""
+        exploded = [t for t in game.gamestate["board"].values() if t.get("sector") == "supernovaExploded"]
+        kinds = [t.get("type") for t in exploded]
+        for tile in exploded:
+            tile["type"] = "nebula"  # like a Nebula, it takes no disc
+        try:
+            return unowned(game)
+        finally:
+            for tile, kind in zip(exploded, kinds):
+                tile["type"] = kind
+
+    unowned, Combat.findUnownedTilesToTakeOver = Combat.findUnownedTilesToTakeOver, staticmethod(takeable)
 
     gainable = DiscoveryTileButtons.can_gain_tech
     DiscoveryTileButtons.can_gain_tech = staticmethod(no_rare_tech)
@@ -1323,6 +1352,14 @@ class Fight:
             if not colonies or speed != "1000" and self.one_sided(position):
                 self.press_as(re.escape(body), color)
 
+    def stale_retreat_offer(self, position, color, speed):
+        """Bot bug: a turn prompt posted while the way out still held an enemy never gains the button."""
+        helper = GamestateHelper(None, self.table.game_id)
+        if (next(self.prompts(rf"rollDice_{position}_{color}_{speed}_deleteMsg"), None)
+                and Combat.getRetreatTiles(helper, position, color)):
+            self.table.tolerated["no Retreat button on a prompt posted before the way out cleared"] += 1
+            return f"!startToRetreatUnits_{position}_{color}_{speed}"
+
     def decide(self, state, combat, actions):
         names = sorted(actions)
         rng = self.game.rng
@@ -1333,15 +1370,18 @@ class Fight:
         if "COMBAT_ATTACK" in names:
             retreats = [n for n in names if n.startswith("COMBAT_RETREAT_TO_")]
             color = self.color(combat["pending_player"])
+            self.take_forced_hits()  # an aim left open makes the bot's next prompt wait
             position, speed = self.pass_unarmed(state, combat, color) if retreats else (None, None)
             prompt = next((p for p, _ in self.prompts(rf"startToRetreatUnits_{position}_{color}_{speed}")), None)
             if retreats and rng.random() < 0.15:
+                if not prompt:
+                    prompt = self.stale_retreat_offer(position, color, speed)
                 if not prompt:
                     raise Stop("diff", "combat: bot offers no retreat", None, f"{color} {retreats}")
                 destination = bridge.position_of(*rng.choice(retreats).split("_")[3:])
                 name = "COMBAT_RETREAT_TO_%d_%d" % bridge.POSITIONS[destination]
                 self.press_as(prompt, color)
-                self.retreats[prompt.split("_")[1], color, prompt.split("_")[3]] = destination
+                self.retreats[position, color, str(speed)] = destination
                 return self.apply(actions, name)
             return self.apply(actions, "COMBAT_ATTACK")
         if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss

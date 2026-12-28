@@ -41,6 +41,8 @@ with open("data/techs.json") as f:
     BOT_TECHS = json.load(f)
 with open("data/parts.json") as f:
     BOT_PARTS = json.load(f)
+with open("data/discoverytiles.json") as f:  # ship buttons of a tile's part carry its code
+    TILE_PARTS = "|".join(tile["part"] for tile in json.load(f).values() if tile["part"])
 with open("data/factions.json") as f:
     FACTIONS = json.load(f)
 
@@ -499,7 +501,9 @@ def to_presses(name, gamestate, context):
         old = seat[f"{ship}_parts"][slot]
         new = "empty" if part == "REMOVE" else next(
             k for k, v in BOT_PARTS.items() if k != "empty" and norm(v["name"]) == norm(part))
-        yield rf"upgradeShip_\d+_{ship}_[a-z]+(_partsShown)?"
+        # outside a discovery, leave alone the buttons still on screen from an earlier tile
+        other = "" if context.get("discovery") else rf"(?!(?:{TILE_PARTS})(?:_|$))"
+        yield rf"upgradeShip_\d+_{ship}_{other}[a-z]+(_partsShown)?"
         if part == "Muon Source" and context.get("discovery"):
             return  # claimed from its tile: choosing the ship installs it
         yield rf"selectOldPart_\d+_{ship}_{old}_[a-z]+_{slot}(_partsShown)?"
