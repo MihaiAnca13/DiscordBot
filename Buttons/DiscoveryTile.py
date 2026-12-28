@@ -98,11 +98,18 @@ class DiscoveryTileButtons:
 
         view = View()
         can_use = not (discTile_data[disc]["spawn"] == "cruiser" and not player.get("cruiser_parts"))
+        board_tile = game.gamestate["board"][tile]
+        # Something to place goes in the Starting Sector; without control of it the tile is worth 2 VP.
+        if (discTile_data[disc]["spawn"] and board_tile["sector"] == str(player["home_planet"])
+                and board_tile["owner"] != player["color"]):
+            msg = (f"{player['player_name']} you explored a discovery tile and found a {discName}. "
+                   "You do not control your Starting Sector to place it in, so you must keep it for 2 points.")
+            can_use = False
+        elif not can_use:
+            msg += " Your faction has no Cruisers, so it can only be kept for 2 points."
         if can_use:
             view.add_item(Button(label="Use it for its ability", style=discord.ButtonStyle.green,
                                  custom_id=f"FCID{player['color']}_usedDiscForAbility_{disc}_{tile}"))
-        else:
-            msg += " Your faction has no Cruisers, so it can only be kept for 2 points."
         view.add_item(Button(label="Get 2 Points", style=discord.ButtonStyle.red, custom_id=f"FCID{player['color']}_keepDiscForPoints_{tile}"))
         await DiscoveryTileButtons.sendPendingPrompt(game, tile, interaction.channel, msg, view, file=file)
 
@@ -221,7 +228,8 @@ class DiscoveryTileButtons:
                 if tech in ownedTechs:
                     continue
                 tech_details = tech_data.get(tech)
-                if not DiscoveryTileButtons.can_gain_tech(player, tech_details):
+                # the tile gives a regular Tech, never a Rare one
+                if tech_details["track"] == "any" or not DiscoveryTileButtons.can_gain_tech(player, tech_details):
                     continue
                 minCost = min(minCost, tech_details["base_cost"])
             cheapestTechs = []
@@ -230,6 +238,7 @@ class DiscoveryTileButtons:
                     continue
                 tech_details = tech_data.get(tech)
                 if minCost == tech_details["base_cost"] and tech not in cheapestTechs \
+                        and tech_details["track"] != "any" \
                         and DiscoveryTileButtons.can_gain_tech(player, tech_details):
                     cheapestTechs.append(tech)
             if not cheapestTechs:

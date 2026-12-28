@@ -62,6 +62,7 @@ class ResearchButtons:
         await interaction.channel.send(f"{player['player_name']} acquired the tech {tech_details['name']}.{pricing}",
                                        file=image)
         player_helper.specifyDetailsOfAction(f"Researched {tech_details['name']}.")
+        player_helper.stats.pop("researchOwed", None)
         if free:
             pass
         elif player["science"] >= cost:
@@ -555,7 +556,9 @@ class ResearchButtons:
                        else FactionData.trade_value(player, resource_type))
         context = parts[3] if len(parts) > 3 else "money"
         flow = parts[4] if len(parts) > 4 else None
-        research = context == "research" or (flow is None and "researchOwed" in player and len(parts) == 3)
+        # older ids predate the _research suffix and are research when a cost is owed
+        research = (context == "research" or (flow is None and "researchOwed" in player
+                                             and len(parts) <= 3))
         target = "science" if research else context
         if target not in ("materials", "money", "science"):
             target = "money"

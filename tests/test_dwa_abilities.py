@@ -361,6 +361,7 @@ def test_no_drive_interceptor_cannot_retreat_at_its_speed_without_a_dreadnought(
 
 def test_start_to_retreat_units_refuses_no_drive_interceptors_without_a_carrier(make_game, run):
     game = _combat_game(make_game, ["blue-int", "red-cru"], ["ioc", "nus", "empty", "empty"])
+    game.gamestate["board"]["101"].update(currentSpeed=1, currentRoller="blue")
     channel = FakeChannel("aeb1-actions")
     run(Combat.startToRetreatUnits(game, "startToRetreatUnits_101_blue_1", FakeInteraction(channel)))
     assert any("No Drive" in str(content) for content, _kwargs in channel.sent)
@@ -370,6 +371,7 @@ def test_start_to_retreat_units_refuses_no_drive_interceptors_without_a_carrier(
 
     with_dread = _combat_game(make_game, ["blue-int", "blue-drd", "red-cru"],
                               ["ioc", "nus", "empty", "empty"])
+    with_dread.gamestate["board"]["101"].update(currentSpeed=1, currentRoller="blue")
     channel = FakeChannel("aeb1-actions")
     run(Combat.startToRetreatUnits(with_dread, "startToRetreatUnits_101_blue_1",
                                    FakeInteraction(channel)))

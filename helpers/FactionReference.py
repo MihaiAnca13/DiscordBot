@@ -354,11 +354,12 @@ def faction_references(community_factions=True):
                          "- Start with Fusion Drive in the Nano Tech track.",
                          "- **Nine Lives:** You may flip a Colony Ship to make an attacker reroll a Damage dice.",
                          "- **Pounce:** +1 to Hit in the first engagement round (not the Missile round) if you shoot first.",
-                         "- **Solitary Hunter:** +1 Initiative and +1 to Hit if there is only 1 Hegemony ship in the battle"
+                         "- **Solitary Hunter:** +1 to Hit if there is only 1 Hegemony ship in the battle"
                          " (attacking or defending).",
                          "- **Pride:** +2 Bonus VPs if you control the Centre at the end of the game.",
+                         "- **Reduced Initiative:** Interceptors, Cruisers and Starbases have 1 less initiative.",
                          "- Start with 2 Materials / 3 Science / 3 Money, 3 Colony Ships,"
-                         " standard ships and standard trade (3:1). Four reputation slots.",
+                         " standard ships otherwise and standard trade (3:1). Four reputation slots.",
                          "- Home system The Cattery (#276)."])
     send_community_sheet(message, "hegemony_board.png")
 
