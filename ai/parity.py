@@ -525,77 +525,13 @@ def patch_bot_bugs():
 
     GamestateHelper.is_population_gone = population_gone
 
-    add_disc_tile = GamestateHelper.addDiscTile
-    explore_existing_discovery = DiscoveryTileButtons.exploreDiscoveryTile
-    clear_existing_discovery = DiscoveryTileButtons.clearPendingResolution
-    discovery_channels = {}
+    def destroy(game, target, position, destroyer):
+        """Bot bug: a Supernova destroying an Orbital that never held a cube raises a KeyError in upkeep."""
+        if "orb" in target and "orbital_pop" not in game.gamestate["board"][position]:
+            return 0
+        return destroy_ship(game, target, position, destroyer)
 
-    def add_disc(game, tile):
-        if tile in game.gamestate.get("pendingDiscoveryPrompts", {}):
-            # rulebook.md:428, 967: Ancient Labs and Magellan each draw a tile, even on the same Sector.
-            queued = game.gamestate.setdefault("queuedDiscoveryAdds", {})
-            queued[tile] = queued.get(tile, 0) + 1
-            game.update()
-            return
-        add_disc_tile(game, tile)
-
-    async def explore_discovery(game, tile, interaction, player):
-        queued = game.gamestate.get("queuedDiscoveryAdds", {})
-        if not queued.get(tile) or tile not in game.gamestate.get("pendingDiscoveryPrompts", {}):
-            return await explore_existing_discovery(game, tile, interaction, player)
-        queued[tile] -= 1
-        if not queued[tile]:
-            del queued[tile]
-        disc = game.getNextDiscTile(tile)
-        with open("data/discoverytiles.json") as f:
-            disc_name = json.load(f)[disc]["name"]
-        color = player["color"]
-        msg = (f"{player['player_name']} you explored a discovery tile and found a {disc_name}. "
-               "You may keep it for 2 points at the end of the game or use it for its ability.")
-        buttons = [
-            {"label": "Use it for its ability", "style": discord.ButtonStyle.green.value,
-             "custom_id": f"FCID{color}_usedDiscForAbility_{disc}_{tile}"},
-            {"label": "Get 2 Points", "style": discord.ButtonStyle.red.value,
-             "custom_id": f"FCID{color}_keepDiscForPoints_{tile}"}]
-        game.gamestate.setdefault("queuedDiscoveryPrompts", {}).setdefault(tile, []).append(
-            {"content": msg, "buttons": buttons, "color": color})
-        discovery_channels[game.game_id] = interaction.channel
-        game.update()
-        return True
-
-    def clear_discovery(game, tile):
-        had_prompt = tile in game.gamestate.get("pendingDiscoveryPrompts", {})
-        clear_existing_discovery(game, tile)
-        if not had_prompt:
-            return
-
-        async def promote():
-            helper = GamestateHelper(None, game.game_id)
-            queue = helper.gamestate.get("queuedDiscoveryPrompts", {}).get(tile)
-            if not queue or tile in helper.gamestate.get("pendingDiscoveryPrompts", {}):
-                return
-            prompt = queue.pop(0)
-            if not queue:
-                del helper.gamestate["queuedDiscoveryPrompts"][tile]
-            helper.gamestate.setdefault("pendingDiscoveryResolutions", {})[tile] = prompt["color"]
-            helper.gamestate.setdefault("pendingDiscoveryPrompts", {})[tile] = {
-                "content": prompt["content"], "buttons": prompt["buttons"]}
-            helper.update()
-            view = discord.ui.View()
-            for button in prompt["buttons"]:
-                view.add_item(discord.ui.Button(label=button["label"],
-                                                style=discord.ButtonStyle(button["style"]),
-                                                custom_id=button["custom_id"]))
-            message = await discovery_channels[game.game_id].send(prompt["content"], view=view)
-            helper = GamestateHelper(None, game.game_id)
-            helper.gamestate["pendingDiscoveryPrompts"][tile]["message_id"] = message.id
-            helper.update()
-
-        asyncio.create_task(promote())
-
-    GamestateHelper.addDiscTile = add_disc
-    DiscoveryTileButtons.exploreDiscoveryTile = staticmethod(explore_discovery)
-    DiscoveryTileButtons.clearPendingResolution = staticmethod(clear_discovery)
+    destroy_ship, GamestateHelper.destroy_ship = GamestateHelper.destroy_ship, destroy
 
     gainable = DiscoveryTileButtons.can_gain_tech
     DiscoveryTileButtons.can_gain_tech = staticmethod(no_rare_tech)
@@ -773,8 +709,7 @@ class Game:
                     context["returning"] = self.returning_ship(seat)
                 if name == "EXPLORE_DISCOVERY_VP":
                     self.count_lost_home_offer(seat)
-                if name.startswith("DIPLOMACY_PROPOSE") and "moving" in context:
-                    # C++ allows diplomacy between hex steps; the bot moves a ship in one press.
+                if name.startswith("DIPLOMACY_PROPOSE"):  # ends the ship's movement
                     self.finish_move(self.engine.ask("dump")["state"], context)
                 if not name.endswith("_STOP"):
                     presser = legal["player"]  # in diplomacy the partner answers
@@ -792,6 +727,8 @@ class Game:
             legal = self.engine.ask("legal")
             if (name.startswith(("TRADE", "COLONY")) and not context.get("verb")) or name.endswith("PASS"):
                 break
+            if legal["player"] == seat and any(n == "EXPLORE_DISCOVERY_VP" for _, n in legal["actions"]):
+                continue  # a home tile is still open: the bot draws a second one once this is answered
             if after["current_player"] != seat or after["current_phase"] != "action":
                 break
             # with everyone else eliminated the same player is next: the turn menu marks the end of the Action
@@ -987,8 +924,11 @@ class Game:
         if state["state"]["current_phase"] == "combat":
             self.combat()
             for seat, player in enumerate(self.engine.ask("dump")["state"]["players"]):
-                if player["eliminated"]:
-                    self.table.press("?eliminatePlayer", seat)
+                if player["eliminated"] and not self.table.press("?eliminatePlayer", seat):
+                    # bot bug: it only offers this as the last disc comes off, not when the last Ship dies (rulebook.md:1591)
+                    if not self.table.gamestate()["players"][str(seat + 1)].get("eliminated"):
+                        self.table.tolerated["no elimination offered after losing the last Ship"] += 1
+                        self.table.press("!eliminatePlayer", seat)
             # the bot keeps the damage counters until runUpkeep wipes them; C++ repairs as the battle ends
             helper = GamestateHelper(None, self.table.game_id)
             for tile in helper.gamestate["board"].values():
@@ -1131,6 +1071,7 @@ class Game:
 # ------------------------------------------------------------------ combat
 
 DIE_COLOURS_PINK = 4
+NO_PLAYER = 254  # kNoPlayer in combat.h; 255 is the AI
 RIFT_FACES = {1: 6, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5}  # bot face -> C++ face with the same effect
 RIFT_DAMAGE = {3: 1, 4: 2, 5: 3}  # by C++ face
 
@@ -1483,11 +1424,11 @@ class Fight:
         if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss
             color = self.color(combat["pending_target_group_player"])
             rift = combat["pending_die_colors"][combat["pending_die_index"]] == DIE_COLOURS_PINK
-            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
             position = self.position(state, combat["active_sector_id"])
+            present = {s.split("-")[0] for s in self.table.gamestate()["board"][position]["player_ships"]}
+            pair = {combat["current_attacker_id"], combat["current_defender_id"]} - {NO_PLAYER}
             if (not combat["pending_dice_pop_attack"]
-                    and (self.one_sided(position) or (not rift and waiting
-                         and not self.table.gamestate()["board"][position].get("lyraRerollPending")))):
+                    and (self.one_sided(position) or not {self.color(seat) for seat in pair} <= present)):
                 # a later die of the same roll won the battle and the bot withdrew the offer; a reroll could do nothing
                 self.table.tolerated["no Lyra reroll offered once the roll has won the battle"] += 1
                 return self.apply(actions, "COMBAT_KEEP_DIE")
@@ -1498,6 +1439,7 @@ class Fight:
                     return self.apply(actions, "COMBAT_KEEP_DIE")
             if rift and "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
                 return self.reroll(state, combat, actions, color, rift)
+            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
             if not waiting:
                 raise Stop("diff", "combat: bot offers no Lyra reroll", None, color)
             if "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
