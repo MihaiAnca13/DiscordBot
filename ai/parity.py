@@ -406,8 +406,9 @@ def patch_bot_bugs():
         table = "_4p" if gamestate.get("5playerhyperlane") else ""
         configs = load_properties(f"data/tileAdjacencies{table}.properties")
         return any(neighbour == position
-                   and (edge + int(gamestate["board"][t]["orientation"]) // 60) % 6 in gamestate["board"][t]["wormholes"]
-                   for t in player_tiles for edge, neighbour in enumerate(configs.get(t)[0].split(",")))
+                   and (edge + int(gamestate["board"][t]["orientation"]) // 60) % 6 in gamestate["board"][t].get("wormholes", [])
+                   for t in player_tiles
+                   for edge, neighbour in enumerate(gamestate["board"][t].get("adjacent") or configs.get(t)[0].split(",")))
 
     def orientations(drawer, tile_id, position, player_tiles, view, player):
         if not (has_generator(player) and own_edge_faces(drawer.gamestate, position, player_tiles)):
@@ -439,6 +440,17 @@ def patch_bot_bugs():
     setup_finished, GamestateHelper.setup_finished = GamestateHelper.setup_finished, finish_setup
     zones, ExploreButtons.getTilesToExplore = ExploreButtons.getTilesToExplore, staticmethod(explore_zones)
     offer_influence, InfluenceButtons.offerInfluenceDisc = InfluenceButtons.offerInfluenceDisc, staticmethod(offer_disc)
+
+    adjacent_influence = InfluenceButtons.areTwoTilesAdjacent
+
+    def adjacent_tiles(game, tile1, tile2, configs, wormhole_gen):
+        """Bot bug: Influence.py:22 reads an off-map position missing from the 4p/5p adjacency table."""
+        class Rows:
+            def get(self, position):
+                return configs.get(position) or ("x,x,x,x,x,x",)
+        return adjacent_influence(game, tile1, tile2, Rows(), wormhole_gen)
+
+    InfluenceButtons.areTwoTilesAdjacent = staticmethod(adjacent_tiles)
     eliminate_player, InfluenceButtons.eliminatePlayer = InfluenceButtons.eliminatePlayer, staticmethod(eliminate)
     ordered, Combat.nextInitiative = Combat.nextInitiative, staticmethod(next_initiative)
     TurnButtons.tradeAtRatio = staticmethod(trade_at_ratio)
@@ -455,6 +467,22 @@ def patch_bot_bugs():
                       key=lambda color: order.index(color) if color != "ai" and color in order else -1)
 
     listed, Combat.findPlayersInTile = Combat.findPlayersInTile, staticmethod(by_arrival)
+
+    def pairing(game, pos):
+        """rulebook.md:1304: the player controlling the Sector always defends and battles last."""
+        sides = Combat.findSidesInTile(game, pos)
+        owner = game.gamestate["board"][pos].get("owner")
+        sides = sorted(sides, key=lambda side: 0 if "ai" in side else 1 if owner in side else 2)[-2:]
+        if len(sides) == 2 and "anc" in Combat.findShipTypesInTile(game, pos):
+            for ancients, other in ((0, 1), (1, 0)):
+                if "ai" in sides[ancients]:
+                    allies = [color for color in sides[other]
+                              if not FactionData.has(game.getPlayerObjectFromColor(color), "may_not_fight_ancients")]
+                    if allies:
+                        sides[other] = allies
+        return sides
+
+    Combat.currentPairing = staticmethod(pairing)
 
     def one_of_each_guardian(game, position, orientation, sector, owner=None):
         """rulebook.md:197 one hex per Guardian Sector; DraftButtons' list holds 271 twice."""
@@ -1103,6 +1131,7 @@ class Fight:
         self.rolled = set()  # positions where the bot was asked to roll
         self.popped = None  # sector of the latest bombing roll, whose spare dice C++ does not ask for
         self.sector = None
+        self.pairing = None
         Luck.dice.clear()
 
     def run(self):
@@ -1120,6 +1149,13 @@ class Fight:
                 return
             legal = self.engine.ask("legal")
             combat = state["combat_state"]
+            pair = (combat["active_sector_id"], combat["current_attacker_id"], combat["current_defender_id"])
+            if pair != self.pairing:
+                self.pairing = pair
+                if any(Luck.dice.values()):  # spare dice of a finished pairing, unless the bot scored with one
+                    self.compare_ships()
+                    self.table.tolerated["bot rolled for a ship with nothing left to shoot"] += 1
+                    Luck.dice.clear()
             actions = {name: action for action, name in legal["actions"]}
             if legal["chance"]:
                 first = next(iter(actions))
@@ -1555,7 +1591,8 @@ class Fight:
         position = self.position(state, combat["active_sector_id"])
         ships = Combat.getCombatantShipsBySpeed(GamestateHelper(None, self.table.game_id), color,
                                                 gamestate["board"][position]["player_ships"], position)
-        order = [f"COMBAT_SHIP_ORDER_{bridge.UNIT_TYPES[kind]}".upper() for _, kind, _ in ships]
+        order = [f"COMBAT_SHIP_ORDER_{bridge.UNIT_TYPES['sb' if kind == 'orb' else kind]}".upper()
+                 for _, kind, _ in ships]
         return min(names, key=lambda n: order.index(n.upper()) if n.upper() in order else len(order))
 
     @staticmethod
@@ -1617,9 +1654,10 @@ class Fight:
                      if any(b[:2] == c[:2] and 0 < b[2] - c[2] <= later for c in legal)}
             if early:
                 self.table.tolerated["bot applied a later one-target hit before the player aimed this one"] += 1
-            if not set(buttons) - early <= legal:  # C++ also lists ships the die cannot hit
+            valid = set(buttons) - early
+            if not valid <= legal:  # C++ also lists ships the die cannot hit
                 raise Stop("diff", "combat legal targets", sorted(buttons), sorted(legal))
-            key = self.game.rng.choice(sorted(buttons))
+            key = self.game.rng.choice(sorted(valid))
         elif len({u[:2] for u in legal}) == 1:
             key = max(legal)  # one kind of ship: the bot took the hit itself, on the most damaged
         else:
