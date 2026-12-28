@@ -1415,6 +1415,7 @@ class Fight:
             return self.apply(actions, names[-1] if names[-1] != "COMBAT_REPUTATION_SKIP" else names[0])
         if any(n.startswith("COMBAT_POP_TARGET_") for n in names):
             self.keep_rift_dice()  # its kill waits behind Lyra's button
+            self.complete_retreats()  # neutron bombs need no roll: the bot may still hold the last retreat
             position = self.position(state, combat["pop_attack_sector_id"])
             name = rng.choice(names)
             sector = int(self.table.gamestate()["board"][position]["sector"])
