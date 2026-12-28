@@ -504,6 +504,11 @@ def patch_bot_bugs():
             if extra:
                 player["nano_tech"].remove("wog")
 
+    def endless(game, pos):
+        """The bot lets an unarmed ship and a foe too weak to beat its repairs fight for ever; C++ stops at 200 rounds."""
+        return stalemate(game, pos) or game.gamestate["board"][pos].get("engagementRound", 0) > 200
+
+    stalemate, Combat.canResolveStalemate = Combat.canResolveStalemate, staticmethod(endless)
     ways_out, Combat.getRetreatTiles = Combat.getRetreatTiles, staticmethod(retreat_tiles)
 
     def takeable(game):
@@ -531,7 +536,11 @@ def patch_bot_bugs():
         """Bot bug: a Supernova destroying an Orbital that never held a cube raises a KeyError in upkeep."""
         if "orb" in target and "orbital_pop" not in game.gamestate["board"][position]:
             return 0
-        return destroy_ship(game, target, position, destroyer)
+        gained = destroy_ship(game, target, position, destroyer)
+        if "orb" in target:  # without its cube the Orbital is no Ship: a new cube arrives anew
+            prune_to_ships(game, position)
+            game.update()
+        return gained
 
     destroy_ship, GamestateHelper.destroy_ship = GamestateHelper.destroy_ship, destroy
 
@@ -718,6 +727,9 @@ class Game:
                     for pattern in bridge.to_presses(name, self.table.gamestate(), context):
                         self.table.press(pattern, presser)
                 self.apply(action, name)
+                if name.startswith("COLONY_") and context.get("verb") == "Move" and "moving" not in context:
+                    # a cube on an Exiles Orbital can free a pinned ship: list the movable ships again
+                    self.table.press(f"!startMove_{8 if context['free'] else context.get('moves', 0) + 1}", seat)
                 if name == "EXPLORE_DISCOVERY_REWARD":  # a shrine's, won outside exploring
                     self.take_granted_tech(seat)
             self.counts[family(name)] += 1
@@ -734,7 +746,7 @@ class Game:
             if after["current_player"] != seat or after["current_phase"] != "action":
                 break
             # with everyone else eliminated the same player is next: the turn menu marks the end of the Action
-            if done and not context["free"] and any(n == "PASS" for _, n in legal["actions"]):
+            if done and any(n == "PASS" for _, n in legal["actions"]):
                 break
         self.finish_action(seat, context)
         if self.engine.ask("dump")["state"]["current_phase"] != "action":
@@ -951,6 +963,9 @@ class Game:
                 raise Stop("end", "all players eliminated, equal scores")
             self.compare(ignore=("phase", "current_player"))
             state, legal = self.engine.ask("dump"), self.engine.ask("legal")
+        for position, offer in list(self.table.gamestate().get("influenceOffers", {}).items()):
+            for color in offer["colors"]:  # C++ asks nobody without a free disc, but bankruptcy can return one
+                self.table.press(f"?declineInfluence_{position}", bridge.seat_of(self.table.gamestate(), color))
         for color in self.table.gamestate().get("peopleToCheckWith", []):
             self.table.press("?readyForUpkeep", bridge.seat_of(self.table.gamestate(), color))
         held = self.table.gamestate()["available_techs"]
@@ -1165,9 +1180,18 @@ class Fight:
             self.table.tolerated["bot rolled for a ship with nothing left to shoot"] += 1
             Luck.dice.clear()
 
+    def pair_beaten(self, state, combat):
+        """Whether a side of the current battle has no ships left on the bot's board."""
+        position = self.position(state, combat["active_sector_id"])
+        present = {s.split("-")[0] for s in self.table.gamestate()["board"][position]["player_ships"]}
+        pair = {combat["current_attacker_id"], combat["current_defender_id"]} - {NO_PLAYER}
+        return len(present) < 2 or not {self.color(seat) for seat in pair} <= present
+
     def one_sided(self, position):
-        ships = self.table.gamestate()["board"][position]["player_ships"]
-        return len({s.split("-")[0] for s in ships}) < 2
+        """Whether a side of the bot's current battle there has no ships left; a third party may still wait."""
+        tile = self.table.gamestate()["board"][position]
+        present = {s.split("-")[0] for s in tile["player_ships"]}
+        return len(present) < 2 or not all(present & set(tile.get(side, present)) for side in ("attacker", "defender"))
 
     def rift_buttons(self, faces):
         """Lyra's buttons for Rift dice still waiting on her; an answered die's button can stay on screen."""
@@ -1230,6 +1254,8 @@ class Fight:
             left = any(u["player_id"] == seat and self.position(units, u["sector_id"]) == button[3]
                        for u in units["unit_registry"] if u["sector_id"] != 999)
             if not left:
+                if self.table.gamestate()["board"][button[3]].get("engagementRound", 0) > 200:
+                    self.table.tolerated["no end to a battle of 200 rounds"] += 1
                 self.press_as(re.escape(button[2]), button[1])
 
     def compare_ships(self):
@@ -1279,7 +1305,7 @@ class Fight:
         ship = bridge.SHIP_ABBREVIATIONS[combat["active_ship_type"]]
         ships = helper.gamestate["board"][position]["player_ships"]
         speed = next((s for s, kind, _ in Combat.getCombatantShipsBySpeed(helper, color, ships, position)
-                      if kind == ship and not 90 < s < 1000), None)
+                      if kind in (ship, "orb" if ship == "sb" else ship) and not 90 < s < 1000), None)
         for _ in range(8):  # newest first: stale buttons of earlier turns stay on screen
             prompt = next(self.prompts(rf"rollDice_{position}_[a-z]+_(?!1000_)\d+_deleteMsg(_spine\w+)?"), None)
             if not prompt or prompt[0].split("_")[2:4] == [color, str(speed)]:
@@ -1422,15 +1448,16 @@ class Fight:
                 self.press_as(prompt, color)
                 self.retreats[position, color, str(speed)] = destination
                 return self.apply(actions, name)
+            weapons = state["players"][combat["pending_player"]]["blueprints"][
+                list(bridge.UNIT_TYPES.values()).index(combat["active_ship_type"])]["total_stats"]
+            if not any(weapons["cannons"]):  # the bot still waits for this empty roll, which can end the round
+                position, speed = self.pass_unarmed(state, combat, color)
+                self.press_as(rf"?rollDice_{position}_{color}_{speed}_deleteMsg(_spine\w+)?", color)
             return self.apply(actions, "COMBAT_ATTACK")
         if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss
             color = self.color(combat["pending_target_group_player"])
             rift = combat["pending_die_colors"][combat["pending_die_index"]] == DIE_COLOURS_PINK
-            position = self.position(state, combat["active_sector_id"])
-            present = {s.split("-")[0] for s in self.table.gamestate()["board"][position]["player_ships"]}
-            pair = {combat["current_attacker_id"], combat["current_defender_id"]} - {NO_PLAYER}
-            if (not combat["pending_dice_pop_attack"]
-                    and (self.one_sided(position) or not {self.color(seat) for seat in pair} <= present)):
+            if not combat["pending_dice_pop_attack"] and self.pair_beaten(state, combat):
                 # a later die of the same roll won the battle and the bot withdrew the offer; a reroll could do nothing
                 self.table.tolerated["no Lyra reroll offered once the roll has won the battle"] += 1
                 return self.apply(actions, "COMBAT_KEEP_DIE")
