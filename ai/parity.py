@@ -208,6 +208,10 @@ class Table:
             # the button is only shown if a sector was eligible when the action began
             self.tolerated["no Add Influence button after removing a disc"] += 1
             found = (f"FCID{color}_{pattern}", self.channel.messages[-1])
+        if not found and pattern == "startExplore" and any("_blackHoleFinish_" in c for c in self.log):
+            # bot bug: the turn's buttons are not posted again when a ship comes back (BlackHole.py:112)
+            self.tolerated["no Explore button after a Black Hole return"] += 1
+            found = (f"FCID{color}_{pattern}", self.channel.messages[-1])
         if not found and pattern.startswith(r"upgradeShip_\d+_") and self.gamestate()["players"][str(seat + 1)].get("passed"):
             # Upgrade.py:464 shows a passed player no ship buttons, even after a free removal
             self.tolerated["no ship button after a free removal in a reaction"] += 1
@@ -310,6 +314,26 @@ def patch_bot_bugs():
         ships = Combat.getCombatantShipsBySpeed(game, color, game.gamestate["board"][pos]["player_ships"], pos)
         if all(ship[0] in leaving and ship[1] not in ("sb", "orb") for ship in ships if ship[0] < 99):
             game.setRetreatingPenalty(color, pos)
+
+    async def check_end(game, interaction, pos, old_length):
+        """Bot bug: a roll's backfire can end the battle, and repair everyone, before its hits are aimed."""
+        if sys._getframe(1).f_code.co_name == "rollDice" and game.gamestate["board"][pos].get("unresolvedHits"):
+            return True
+        return await combat_end(game, interaction, pos, old_length)
+
+    combat_end, Combat.checkCombatEnd = Combat.checkCombatEnd, staticmethod(check_end)
+
+    async def assign_hit(game, button_id, interaction, button, *rest, **more):
+        """Bot bug: dropping the last hit, aimed at a destroyed ship, never ends a decided battle."""
+        parts = button_id.split("_")
+        stale = button and not Combat.hitTargetPresent(game, parts[1], parts[3])
+        await assign(game, button_id, interaction, button, *rest, **more)
+        position = parts[1]
+        if (stale and not game.gamestate["board"][position].get("unresolvedHits")
+                and len(Combat.findSidesInTile(game, position)) < 2):
+            await combat_end(game, interaction, position, len(Combat.findPlayersInTile(game, position)))
+
+    assign, Combat.assignHitTo = Combat.assignHitTo, staticmethod(assign_hit)
 
     async def rift_backfire(game, color, interaction, pos, damage, deferEnd=False):
         """Bot bug: while bombing, one roll backfires once however many Rift dice show a 6; each die does."""
@@ -801,8 +825,8 @@ class Game:
             self.apply(action, name)
         self.supernovas(supernova)
         self.counts["upkeep"] += 1
-        self.kinds["SUPERNOVA_EXPLODED"] += sum(t.get("type") == "supernovaExploded" and t["sector"] in exploding
-                                               for t in self.table.gamestate()["board"].values())
+        self.kinds["SUPERNOVA_EXPLODED"] += len(exploding) - sum(t.get("type") == "supernova"
+                                                               for t in self.table.gamestate()["board"].values())
         if self.engine.ask("legal")["terminal"]:
             self.compare(ignore=("current_player", "phase"))
             self.compare_scores()
@@ -915,11 +939,9 @@ class Fight:
                 self.keep_rift_dice()
                 self.complete_retreats()  # C++ has nothing left to fight; the bot may still hold a retreat
                 left = {c: f for c, f in Luck.dice.items() if f and not self.popped}
-                if left and not all(self.one_sided(position) for position in self.rolled):
+                self.drop_spent_dice()
+                if left and any(Luck.dice.values()):
                     raise Stop("diff", "combat: bot rolled dice C++ never asked for", left, None)
-                if left:
-                    self.table.tolerated["bot rolled for a ship with nothing left to shoot"] += 1
-                    Luck.dice.clear()
                 return
             legal = self.engine.ask("legal")
             combat = state["combat_state"]
@@ -959,7 +981,10 @@ class Fight:
                 present = {s.removesuffix("adv") for s in tile["player_ships"]}
                 targets = [b for b, m in waiting
                            if m is message and b.split("_")[3].split(":")[0].removesuffix("adv") in present]
-                if len({b.split("_")[3].split(":")[0] for b in targets}) == 1:
+                gone = not targets and tile.get("unresolvedHits")  # every ship it offers is already destroyed
+                if gone:
+                    targets = [body]
+                if gone or len({b.split("_")[3].split(":")[0] for b in targets}) == 1:
                     self.press_as(re.escape(targets[0]), body.split("_")[2])
                     break
             else:
@@ -973,6 +998,12 @@ class Fight:
             if button and button[3] not in done and self.table.gamestate()["board"][button[3]].get("owner"):
                 done.add(button[3])
                 self.press_as(re.escape(button[2]), button[1])
+
+    def drop_spent_dice(self):
+        """The bot rolls every Ship of an initiative at once; C++ stops when a side has no target left."""
+        if not self.popped and any(Luck.dice.values()) and all(map(self.one_sided, self.rolled)):
+            self.table.tolerated["bot rolled for a ship with nothing left to shoot"] += 1
+            Luck.dice.clear()
 
     def one_sided(self, position):
         ships = self.table.gamestate()["board"][position]["player_ships"]
@@ -1006,13 +1037,15 @@ class Fight:
                     del self.retreats[color, speed]
                     break
                 ships = self.table.gamestate()["board"][origin]["player_ships"]
-                if not any(ship.startswith(f"{color}-") for ship in ships):  # destroyed before it could leave
+                # destroyed before it could leave, or the battle ended first
+                if not any(s.startswith(f"{color}-") for s in ships) or len(Combat.findPlayersInTile(
+                        GamestateHelper(None, self.table.game_id), origin)) < 2:
                     del self.retreats[color, speed]
                     break
                 # C++ has moved the ships: ships without weapons still stand between the bot and that turn
                 combat = self.engine.ask("dump")["state"]["combat_state"]
                 waiting = combat["retreating_players"][:combat["retreating_group_count"]]
-                roll = next(self.prompts(rf"rollDice_{origin}_[a-z]+_\d+_deleteMsg(_spine\w+)?"), None)
+                roll = next(self.prompts(rf"rollDice_{origin}_[a-z]+_(?!1000_)\d+_deleteMsg(_spine\w+)?"), None)
                 if not roll or bridge.seat_of(self.table.gamestate(), color) in waiting:
                     break
                 dice = sum(map(len, Luck.dice.values()))
@@ -1034,10 +1067,10 @@ class Fight:
                 self.press_as(re.escape(button[2]), button[1])
 
     def compare_ships(self):
-        self.resolve_stalemates()
         self.keep_rift_dice()
         self.take_forced_hits()
         self.complete_retreats()
+        self.resolve_stalemates()  # after the retreats: ships that left were not destroyed
         gamestate = self.table.gamestate()
         bot = bridge.view(bridge.export_state(gamestate, self.game.template))
         cxx = bridge.view(self.engine.ask("dump"))
@@ -1079,7 +1112,7 @@ class Fight:
         speed = next((s for s, kind, _ in Combat.getCombatantShipsBySpeed(helper, color, ships, position)
                       if kind == ship and not 90 < s < 1000), None)
         for _ in range(8):  # newest first: stale buttons of earlier turns stay on screen
-            prompt = next(self.prompts(rf"rollDice_{position}_[a-z]+_\d+_deleteMsg(_spine\w+)?"), None)
+            prompt = next(self.prompts(rf"rollDice_{position}_[a-z]+_(?!1000_)\d+_deleteMsg(_spine\w+)?"), None)
             if not prompt or prompt[0].split("_")[2:4] == [color, str(speed)]:
                 break
             self.press_as(re.escape(prompt[0]), prompt[0].split("_")[2])
@@ -1096,6 +1129,7 @@ class Fight:
         if pop != self.popped:
             if self.popped:
                 Luck.dice.clear()  # the bot rolled every ship at once; C++ stops when the cubes are gone
+            self.drop_spent_dice()
             self.popped = pop
         if not Luck.dice.get(colour):
             if any(Luck.dice.values()):
@@ -1176,9 +1210,13 @@ class Fight:
                 if button:
                     self.press_as(button, color)
                     return self.apply(actions, "COMBAT_KEEP_DIE")
+            if rift and "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
+                return self.reroll(state, combat, actions, color, rift)
             waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
             if not waiting:
                 raise Stop("diff", "combat: bot offers no Lyra reroll", None, color)
+            if "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
+                return self.reroll(state, combat, actions, color, rift)
             declined = min(waiting, key=lambda w: int(w[0].rsplit("_", 1)[1]))[0]
             self.press_as(declined, color)
             # Bot bug: the decline is never saved, so a second pending reroll would stall the battle.
@@ -1233,6 +1271,29 @@ class Fight:
             return self.apply(actions, "COMBAT_CONTINUE")
         raise Stop("uncovered", "combat decision", None, names[:6])
 
+    def reroll(self, state, combat, actions, color, rift):
+        """Press the bot's reroll for the die C++ is asking about; its new face is C++'s next roll."""
+        die = combat["pending_die_index"]
+        colour = combat["pending_die_colors"][die]
+        if rift:  # the reroll button sits beside the one that keeps this miss
+            kept = next((m for _, m in self.prompts(rf"resolveLyraRiftRoll_\d+_{color}_[23]_.*")), None)
+            button = next((b for b, m in self.prompts(rf"rerollDie_\d+_{color}_\d+_pink_.*") if m is kept), None)
+        else:
+            position = self.position(state, combat["pop_attack_sector_id" if combat["pending_dice_pop_attack"]
+                                                   else "active_sector_id"])
+            tile = self.table.gamestate()["board"][position]
+            pending = tile.get("lyraRerollPending", {})
+            tokens = [t for t, entry in pending.items() if DIE_COLOURS.get(entry["dieColor"], 0) == colour]
+            button = f"lyraReroll_{position}_{min(tokens, key=int)}" if tokens else None
+        if not button:
+            raise Stop("diff", "combat: bot offers no Lyra reroll", None, f"{color} colour {colour}")
+        Luck.face = None
+        self.press_as(re.escape(button), color)
+        face, Luck.face = Luck.face if Luck.face is not None else Luck.dice[colour].pop(), None
+        Luck.dice.setdefault(colour, []).insert(0, face)
+        self.game.kinds["LYRA_BOMBING_REROLL" if combat["pending_dice_pop_attack"] else "LYRA_REROLL"] += 1
+        return self.apply(actions, "COMBAT_REROLL_DIE")
+
     def bot_first(self, state, combat, names):
         """The bot rolls tied Ship types in a fixed order: choose that one in C++."""
         gamestate = self.table.gamestate()
@@ -1248,7 +1309,7 @@ class Fight:
         """Whether an assignHitTo button's ship (colour-kind[:slot]) is still there."""
         ship, _, slot = target.partition(":")
         slots = ship_damage_slots(tile, ship)
-        return slots[int(slot)] is not None if slot else any(d is not None for d in slots)
+        return slots[int(slot):][:1] not in ([], [None]) if slot else any(d is not None for d in slots)
 
     def target(self, state, combat, actions):
         die = combat["pending_die_index"]
@@ -1289,6 +1350,7 @@ class Fight:
                 slots = ship_damage_slots(tile, ship)
                 for damage in [slots[int(slot)]] if slot else [max(d for d in slots if d is not None)]:
                     if damage is not None:  # a destroyed slot's button is stale
+                        kind = "sb" if kind == "orb" else kind  # only the Exiles' Orbital is ever a target
                         buttons[owner, kind.removesuffix("adv"), damage] = body
         legal = set(units.values())
         if buttons:
