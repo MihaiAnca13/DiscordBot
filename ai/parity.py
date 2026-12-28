@@ -1483,8 +1483,11 @@ class Fight:
         if "COMBAT_KEEP_DIE" in names:  # Lyra may pay a colony ship to reroll a miss
             color = self.color(combat["pending_target_group_player"])
             rift = combat["pending_die_colors"][combat["pending_die_index"]] == DIE_COLOURS_PINK
+            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
+            position = self.position(state, combat["active_sector_id"])
             if (not combat["pending_dice_pop_attack"]
-                    and self.one_sided(self.position(state, combat["active_sector_id"]))):
+                    and (self.one_sided(position) or (not rift and waiting
+                         and not self.table.gamestate()["board"][position].get("lyraRerollPending")))):
                 # a later die of the same roll won the battle and the bot withdrew the offer; a reroll could do nothing
                 self.table.tolerated["no Lyra reroll offered once the roll has won the battle"] += 1
                 return self.apply(actions, "COMBAT_KEEP_DIE")
@@ -1495,7 +1498,6 @@ class Fight:
                     return self.apply(actions, "COMBAT_KEEP_DIE")
             if rift and "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
                 return self.reroll(state, combat, actions, color, rift)
-            waiting = list(self.prompts(r"lyraDecline_\d+_\d+"))
             if not waiting:
                 raise Stop("diff", "combat: bot offers no Lyra reroll", None, color)
             if "COMBAT_REROLL_DIE" in names and rng.random() < 0.5:
