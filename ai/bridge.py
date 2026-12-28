@@ -404,10 +404,15 @@ class Engine:
     """The az/serve process. Dies loudly with the last request when the engine aborts."""
 
     def __init__(self, binary=CXX / "az/build/serve"):
+        self.dump = None
         self.process = subprocess.Popen([str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
 
     def ask(self, cmd, **fields):
+        if cmd not in ("dump", "legal", "score"):
+            self.dump = None
+        elif cmd == "dump" and self.dump:  # nothing changed since; parsed again, as callers may edit it
+            return json.loads(self.dump)
         request = json.dumps({"cmd": cmd, **fields})
         try:
             self.process.stdin.write(request + "\n")
@@ -417,9 +422,11 @@ class Engine:
         reply = self.process.stdout.readline()
         if not reply:
             raise RuntimeError(f"engine died on {request[:300]}: {self.process.stderr.read()[-800:]}")
-        reply = json.loads(reply)
+        text, reply = reply, json.loads(reply)
         if "error" in reply:
             raise RuntimeError(f"engine refused {request[:300]}: {reply['error']}")
+        if cmd == "dump":
+            self.dump = text
         return reply
 
     def close(self):
