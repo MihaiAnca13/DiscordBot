@@ -126,9 +126,10 @@ class Table:
 
     def __init__(self, folder, number, factions, options):
         config.gamestate_path, config.game_number = folder, number
+        seats = list(range(1, len(factions) + 1))
         setup.GameInit.update_game_number = lambda: None
         ai = next((o.removeprefix("ai_") for o in options if o.startswith("ai_")), "def")
-        GameInit("Parity", [[i, f"<@{i}>"] for i in range(1, 5)], ai, "rift_off" not in options,
+        GameInit("Parity", [[i, f"<@{i}>"] for i in seats], ai, "rift_off" not in options,
                  "no_pass_order" not in options, "community_parts" in options, "community_rep_mod" in options,
                  community_factions=False).create_game()
         self.game_id = f"aeb{number}"
@@ -138,16 +139,16 @@ class Table:
         self.log = []
         self.tolerated = Counter()  # bot UI gaps worked around so the game can go on
         game = GamestateHelper(None, self.game_id)
-        game.setup_techs_and_outer_rim(4, "galactic_events" in options, "hyperlanes" in options)
-        self.run(DraftButtons.generalSetup(self.interaction(1), game, [1, 2, 3, 4], factions))
+        game.setup_techs_and_outer_rim(len(seats), "galactic_events" in options, "hyperlanes" in options)
+        self.run(DraftButtons.generalSetup(self.interaction(1), game, seats, factions))
         self.run(GamestateHelper(None, self.game_id).updateNamesAndOutRimTiles(self.interaction(1)))
-        self.pre_game()
+        self.pre_game(seats)
 
-    def pre_game(self):
+    def pre_game(self, seats):
         """Some factions choose something before turn one: take the first option each time."""
         if "activePlayerColor" in self.gamestate():
             return
-        self.run(PreGameButtons.startPreGame(GamestateHelper(None, self.game_id), self.interaction(1), [1, 2, 3, 4]))
+        self.run(PreGameButtons.startPreGame(GamestateHelper(None, self.game_id), self.interaction(1), seats))
         for _ in range(20):
             if "activePlayerColor" in self.gamestate():
                 return
@@ -258,13 +259,13 @@ def patch_bot_bugs():
     json.dump = fast_dump
 
 
-def draw_factions(rng):
-    """Four official factions on four different boards."""
+def draw_factions(rng, players):
+    """Official factions, each on a board of its own."""
     official = [key for key, f in bridge.FACTIONS.items() if f["name"] in bridge.SPECIES]
     chosen = {}
     for key in rng.sample(official, len(official)):
         chosen.setdefault(bridge.BOARDS[bridge.SPECIES[bridge.FACTIONS[key]["name"]]], key)
-    return rng.sample(list(chosen.values()), 4)
+    return rng.sample(list(chosen.values()), players)
 
 
 def score_sources(gamestate, seat):
@@ -324,16 +325,16 @@ def choose(actions, allowed, rng):
 
 
 class Game:
-    def __init__(self, seed, allowed, folder, engine, options=()):
+    def __init__(self, seed, allowed, folder, engine, options=(), players=4):
         self.rng = random.Random(seed)
         random.seed(seed)  # all of the bot's luck
-        factions = draw_factions(self.rng)
+        factions = draw_factions(self.rng, players)
         self.table = Table(folder, seed, factions, options)
         self.engine, self.allowed = engine, allowed
         self.counts, self.kinds = Counter(), Counter()
         self.moves, self.script = [], []
         gamestate = self.table.gamestate()
-        species = [bridge.SPECIES[gamestate["players"][str(i)]["name"]] for i in range(1, 5)]
+        species = [bridge.SPECIES[gamestate["players"][str(i)]["name"]] for i in range(1, players + 1)]
         engine.ask("new", seed=seed, species=species)
         self.template = engine.ask("dump")
         self.factions = factions
@@ -1557,12 +1558,14 @@ def diplomacy(game, case):
 
 
 def play(job):
-    seed, allowed, turns, staged, options = job
+    seed, allowed, turns, staged, options, players = job
     if "random" in options:
         pick = random.Random(f"options {seed}")
         options = {o for o in ("rift_off", "community_parts", "community_rep_mod", "galactic_events",
                                "hyperlanes", "no_pass_order") if pick.random() < 0.25}
         options |= {pick.choice(("ai_def", "ai_def", "ai_adv", "ai_wa", "ai_random"))}
+    if players not in (4, 5):
+        options = set(options) - {"hyperlanes"}  # the bot has them for 4 and 5 only
     quiet_rendering()
     patch_bot_bugs()
     engine = bridge.Engine()
@@ -1570,7 +1573,7 @@ def play(job):
     game = None
     try:
         with tempfile.TemporaryDirectory() as folder:
-            game = Game(seed, allowed, folder, engine, options)
+            game = Game(seed, allowed, folder, engine, options, players)
             result["factions"] = game.factions
             result["setup"] = game.setup_differences()
             if staged == "events":
@@ -1604,6 +1607,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--games", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--players", type=int, default=4, choices=range(2, 7))
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 33))
     parser.add_argument("--turns", type=int, default=100, help="full actions per game at most")
     parser.add_argument("--actions", default=",".join(FAMILIES))
@@ -1621,13 +1625,13 @@ def main():
     if unknown := allowed - set(FAMILIES):
         parser.error(f"unknown action families {sorted(unknown)}")
     options = frozenset(filter(None, args.options.split(",")))
-    jobs = [(seed, allowed, args.turns, args.stage, options) for seed in range(args.seed, args.seed + args.games)]
+    jobs = [(seed, allowed, args.turns, args.stage, options, args.players) for seed in range(args.seed, args.seed + args.games)]
     if args.diplomacy:
-        jobs = [(seed, allowed, 0, case, options) for case in DIPLOMACY_CASES
+        jobs = [(seed, allowed, 0, case, options, args.players) for case in DIPLOMACY_CASES
                 for seed, *_ in jobs]
     if args.events:
-        jobs = [(seed, allowed, turns, "events", options | {"galactic_events"})
-                for seed, allowed, turns, _, options in jobs]
+        jobs = [(seed, allowed, turns, "events", options | {"galactic_events"}, args.players)
+                for seed, allowed, turns, _, options, _ in jobs]
     with multiprocessing.Pool(args.jobs, maxtasksperchild=1) as pool:
         results = pool.map(play, jobs, chunksize=1)
 
