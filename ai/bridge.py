@@ -283,7 +283,20 @@ def export_state(gamestate, template):
             units.append({"player_id": 255 if owner == "ai" else seat_of(gamestate, owner),
                           "type": UNIT_TYPES[kind.removesuffix("adv")], "sector_id": sector["sector_id"],
                           "damage": damage[ship].pop(0), "arrival_order": len(units) + 1})
+    for seat, player in enumerate(gamestate["players"][str(i)] for i in range(1, len(s["players"]) + 1)):
+        for entry in player.get("blackHoleReturn", []):  # "<bh|bhborder>_<colour>-<kind>_<round>"
+            hole, ship, back = entry.split("_")
+            units.append({"player_id": seat, "type": UNIT_TYPES[ship.split("-")[1].removesuffix("adv")],
+                          "sector_id": 997 if "border" in hole else 998, "damage": 0, "return_round": int(back),
+                          "arrival_order": len(units) + 1})
     s["galaxy"], s["unit_registry"], s["next_arrival_order"] = galaxy, units, len(units)
+    for i, sector in enumerate(("393", "394")):  # what each Pulsar gave its owner last, and who used it
+        position, tile = next(((p, t) for p, t in gamestate["board"].items() if t["sector"] == sector), (None, {}))
+        user = seat_of(gamestate, tile["owner"]) if tile.get("owner") and "currentAction" in tile else 255
+        s["pulsar_user"][i] = user
+        s["pulsar_action"][i] = ("build", "move", "upgrade").index(tile.get("currentAction", "move"))
+        s["pulsar_used"][i] = sum(1 << seat for seat in range(len(s["players"]))
+                                  if position in gamestate["players"][str(seat + 1)].get("activatedPulsars", []))
     tray = Counter(CXX_TECHS[tech_index(t)] for t in gamestate["available_techs"])
     s["tech_tray"] = {name: {"count": count} for name, count in tray.items()}
     s["tech_bag"] = [tech_bit(t) for t in gamestate["tech_deck"]]
@@ -559,7 +572,8 @@ def to_presses(name, gamestate, context):
         yield "!startPopDrop"  # C++ allows it at any point of a turn; the bot only shows the button at times
         yield rf"fillPopulation_{position}_{planet}_\d+"
         if planet.startswith("neutral") or planet == "orbital":
-            yield rf"fillPopulation_{position}_{planet}_\d+_{TRACKS[track]}(adv)?"
+            # "?": with one cube type left the bot places it without asking
+            yield rf"?fillPopulation_{position}_{planet}_\d+_{TRACKS[track]}(adv)?"
     else:
         raise ValueError(f"no bot mapping for C++ action {name}")
 

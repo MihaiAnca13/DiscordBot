@@ -494,10 +494,14 @@ class Game:
         after = self.engine.ask("dump")["state"]
         if self.engine.ask("legal")["chance"]:  # the ship entered a Black Hole
             self.finish_move(after, context)  # the bot rolls as the ship arrives
-            self.apply(Luck.events.pop(0), "BLACK_HOLE_ROLL")
+            self.apply(self.black_hole_die(context["seat"]), "BLACK_HOLE_ROLL")
             return
         if after["move_state"]["active_unit_idx"] != unit or after["current_player"] != context["seat"]:
             self.finish_move(after, context)
+
+    def black_hole_die(self, seat):
+        """The face the bot just rolled."""
+        return Luck.events.pop(0)
 
     def select_tile(self):
         """Which of Draco's two drawn tiles to keep."""

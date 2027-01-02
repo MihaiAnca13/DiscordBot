@@ -97,6 +97,7 @@ class FakeChannel:
             if message.id not in self.deleted:
                 view = getattr(message, "edited", {}).get("view", kwargs.get("view"))
                 message.view, message.components = view, [view] if view is not None else []
+                message.content = _content or ""
                 yield message
 
     def message_with(self, custom_id):

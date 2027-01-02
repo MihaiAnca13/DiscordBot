@@ -54,8 +54,9 @@ class Handoff(Exception):
 
 def refusal(gamestate):
     """Why the AI cannot play this game, or None."""
-    if len(gamestate.get("players", {})) != 4 or gamestate.get("player_count") != 4:
-        return "the AI only plays 4-player games"
+    players = len(gamestate.get("players", {}))
+    if not 2 <= players <= 6 or players != gamestate.get("player_count"):
+        return "the AI plays games of 2 to 6 players"
     if gamestate.get("setup_finished") != 1:
         return "finish the game setup first"
     for option, text in (("community_factions", "community factions"), ("alliances_enabled", "alliances"),
@@ -65,12 +66,6 @@ def refusal(gamestate):
     for player in gamestate["players"].values():
         if player.get("name") not in bridge.SPECIES:
             return f"the AI does not know the faction {player.get('name')}"
-    events = {"295", "393", "394", "395", "396", "397", "398", "399", "supernovaExploded"}
-    tiles = {str(tile.get("sector")) for tile in gamestate.get("board", {}).values()}
-    for ring in (2, 3):
-        tiles.update(str(t) for t in gamestate.get(f"tile_deck_{ring}00", []))
-    if events & tiles:
-        return "the live AI seat does not support Galactic Event tiles yet"
     return None
 
 
@@ -217,6 +212,12 @@ class LiveTable(parity.Table):
                         found.append((item.custom_id, message))
         return found
 
+    async def read_texts(self):
+        return [(message.content, message) async for message in self.channel.history(limit=20)]
+
+    def recent(self):
+        return self.call(self.read_texts())
+
     def offered(self):
         if self.snapshot is None:
             self.snapshot = self.call(self.read_buttons())
@@ -299,13 +300,17 @@ class LiveGame(parity.Game):
                                   "done": done})
         gamestate = self.table.gamestate()
         asked = self.brain.asked(gamestate, self.seat)
+        saved = GamestateHelper(None, self.table.game_id)  # the bot decides whom it will let us ask
+        open_to = [bridge.seat_of(gamestate, saved.gamestate["players"][p]["color"])
+                   for p in DiplomaticRelationsButtons.getPlayersWithWhichDiplomatcRelationsCanBeFormed(
+                       saved, saved.getPlayerObjectFromColor(gamestate["players"][str(self.seat + 1)]["color"]))]
         allow = []
         for action, name in actions:
             # the bot trades outside a payment only to stave off bankruptcy
             if "WARP" in name or (name.startswith("TRADE_") and not re.fullmatch("TRADE_(SCIENCE|MATERIALS)_TO_GOLD", name)):
                 continue
-            if name.startswith("DIPLOMACY_PROPOSE") and (done or context.get("verb")
-                                                         or int(name.rsplit("_", 1)[1]) in asked):
+            if name.startswith("DIPLOMACY_PROPOSE") and (done or context.get("verb") or (
+                    partner := int(name.rsplit("_", 1)[1])) in asked or partner not in open_to):
                 continue
             allow.append((action, name))
         action, name = self.brain.search(allow)
@@ -319,6 +324,10 @@ class LiveGame(parity.Game):
 
     def upkeep(self):
         pass  # the round's end is answered prompt by prompt
+
+    def black_hole_die(self, seat):
+        return next(int(found[1]) for content, _ in self.table.recent()
+                    if (found := re.search(r"black hole tile, and the ship rolled a (\d)", content)))
 
     def compare(self, ignore=()):
         dump = self.engine.ask("dump")
@@ -385,6 +394,8 @@ class Brain:
         if not gamestate.get("ai_seats") or gamestate.get("ai_stopped") or gamestate.get("winner"):
             return False
         seats = self.seats(gamestate)
+        if gamestate.get("roundNum", 1) > 8:  # the game is over: leftover cube prompts score nothing
+            return self.no_humans(gamestate) and self.shared(seats)
         if self.engine is None:
             if reason := refusal(gamestate):
                 raise parity.Stop("error", reason)
@@ -513,8 +524,10 @@ class Brain:
             return False
         if gains := [b for b in bodies if re.fullmatch(r"gain3resource_[a-z]+_\d+[bc]?", b)]:
             return press(self.gain(seat, gains))
-        # the bot offers this on losing the last sector, ships or not, and does not check
-        if (body := first("eliminatePlayer")) and not player.get("owned_tiles") and not any(
+        # the bot offers this on losing the last sector, ships or not; pressed on one's own turn, the turn stays
+        on_turn = gamestate.get("activePlayerColor") == [color] and not GamestateHelper(
+            None, self.table.game_id).is_everyone_passed()
+        if (body := first("eliminatePlayer")) and not on_turn and not player.get("owned_tiles") and not any(
                 ship.startswith(color + "-") for tile in gamestate["board"].values()
                 for ship in tile.get("player_ships", [])):
             return press(body)
@@ -565,8 +578,7 @@ class Brain:
     def upkeep(self, seat, color, player, press):
         game = GamestateHelper(None, self.table.game_id)
         gamestate = self.table.gamestate()
-        if (not game.is_everyone_passed() or Combat.findTilesInConflict(game)
-                or gamestate.get("roundNum", 1) > 8):
+        if not game.is_everyone_passed() or Combat.findTilesInConflict(game):
             return False
         if PlayerHelper(str(seat + 1), player).checkBankrupt():
             def patch(s):
@@ -613,7 +625,7 @@ class Brain:
     def combat(self, seat, color, bodies, first, press):
         gamestate = self.table.gamestate()
         board = gamestate["board"]
-        if body := first(r"drawReputation_\d+_\d+_\d+_[a-z]+"):  # the draw is free; the bot keeps the best
+        if body := first(r"drawReputation_\d+_\d+[bc]?_\d+_[a-z]+"):  # the draw is free; the bot keeps the best
             return press(body)
         if hits := [b for b in bodies if re.fullmatch(r"assignHitTo_.*", b) and self.alive(board, b)]:
             return self.target(seat, color, hits, press)
@@ -627,7 +639,7 @@ class Brain:
         for position, offer in gamestate.get("influenceOffers", {}).items():
             if color in offer["colors"]:
                 return self.influence(seat, position, press)
-        if body := first(r"keepDiscForPoints_\d+"):
+        if body := first(r"keepDiscForPoints_\d+[bc]?"):
             return self.discovery(seat, body.split("_")[1], bodies, press)
         for body in bodies:
             if re.fullmatch(r"exploreDiscoveryTile_\d+[bc]?(_deleteMsg)?", body) and \
@@ -645,7 +657,8 @@ class Brain:
         """Whether an assignHitTo button's ship is still there."""
         parts = body.split("_")
         ship = parts[3].partition(":")[0]
-        return (parts[1] in board and any(s.startswith(ship) for s in board[parts[1]].get("player_ships", []))
+        # no pending hit: a button left over from an earlier salvo
+        return (parts[1] in board and board[parts[1]].get("unresolvedHits", 0) > 0 and any(s.startswith(ship) for s in board[parts[1]].get("player_ships", []))
                 and parity.Fight.alive(board[parts[1]], parts[3]))
 
     def roll(self, seat, color, bodies, press):
@@ -660,7 +673,8 @@ class Brain:
                 return press(f"rollDice_{position}_{color}_1000_deleteMsg")
             roller, speed = tile.get("currentRoller"), tile.get("currentSpeed")
             if (not roller or speed is None or len(Combat.currentPairing(game, position)) != 2
-                    or tile.get("unresolvedHits") or tile.get("lyraRerollPending")):
+                    or tile.get("unresolvedHits") or tile.get("lyraRerollPending")
+                    or not Combat.pairingStillPresent(game, position)):  # that battle is over
                 continue
             sides = {c for side in Combat.currentPairing(game, position) for c in side}
             if roller == "ai":  # NPC dice: the AI rolls when no human is in the battle
@@ -809,13 +823,17 @@ class Brain:
     def discovery(self, seat, position, bodies, press):
         """A Discovery Tile won outside exploring: take its reward or keep it for points."""
         reward = next((b for b in bodies if re.fullmatch(rf"usedDiscForAbility_[a-z]+_{position}", b)), None)
-        if not reward:
+        tile = self.table.gamestate()["board"][position]
+        color = self.table.gamestate()["players"][str(seat + 1)]["color"]
+        # an Ancient Cruiser among enemy ships starts a battle the bot never opens, and the round cannot end
+        if not reward or reward.split("_")[1] == "cru" and any(
+                not ship.startswith(color + "-") for ship in tile.get("player_ships", [])):
             return press(f"keepDiscForPoints_{position}")
-        tile = 1 << bridge.DISCOVERY[reward.split("_")[1]]
-        sector = int(self.table.gamestate()["board"][position]["sector"])
+        found = 1 << bridge.DISCOVERY[reward.split("_")[1]]
+        sector = int(tile["sector"])
 
         def patch(s):
-            s["current_revealed_discovery"] = tile
+            s["current_revealed_discovery"] = found
             s["combat_state"].update(phase="discovery_award", discovery_decision_player=seat,
                                      discovery_decision_sector=sector)
             s["current_phase"] = "combat"

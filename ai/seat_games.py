@@ -55,10 +55,10 @@ class RandomBrain(seat.Brain):
                 self.engine = None
 
 
-def new_game(folder, number, factions):
-    """A set-up 4-player game on a fake channel: players 101..104."""
+def new_game(folder, number, factions, options=()):
+    """A set-up game on a fake channel: players 101 and up."""
     config.gamestate_path, config.game_number = folder, number
-    table = parity.Table(folder, number, factions, set())
+    table = parity.Table(folder, number, factions, options)
     game = GamestateHelper(None, table.game_id)
     players = game.gamestate["players"]
     game.gamestate["players"] = {str(100 + int(i)): p for i, p in players.items()}
@@ -82,14 +82,14 @@ async def play(game_id, channel, ai_seats, rng, steps=4000):
         if reason := seat.add(game, ids[index]):
             return f"refused: {reason}"
     loop = asyncio.get_running_loop()
-    humans = [i for i in range(4) if i not in ai_seats]
+    humans = [i for i in range(len(ids)) if i not in ai_seats]
     for _ in range(steps):
         await seat.wake(channel, guild, client)
         gamestate = GamestateHelper(None, game_id).gamestate
-        if gamestate.get("roundNum", 1) > 8:
-            return "finished"
         if reason := gamestate.get("ai_stopped"):
             return f"AI stopped: {reason}"
+        if gamestate.get("roundNum", 1) > 8:
+            return "finished"
         if gamestate.get("winner"):
             return "finished"
         if not humans:
@@ -114,18 +114,24 @@ def describe(gamestate):
 
 
 def one(job):
-    seed, ai = job
+    seed, ai, players, options = job
     random.seed(seed)
     rng = random.Random(seed)
     parity.quiet_rendering()
-    factions = parity.draw_factions(rng)
-    ai_seats = rng.sample(range(4), ai)
-    result = {"seed": seed, "factions": factions, "ai": sorted(ai_seats)}
+    if options == {"random"}:
+        options = {o for o in ("galactic_events", "community_parts", "community_rep_mod", "rift_off",
+                               "no_pass_order", "hyperlanes") if rng.random() < 0.5}
+        options.add(rng.choice(("ai_def", "ai_adv", "ai_wa", "ai_random")))
+    if players not in (4, 5):
+        options = options - {"hyperlanes"}  # the maps exist for 4 and 5
+    factions = parity.draw_factions(rng, players)
+    ai_seats = rng.sample(range(players), min(ai, players))
+    result = {"seed": seed, "factions": factions, "ai": sorted(ai_seats), "options": sorted(options)}
     started = time.time()
     channel = None
     with tempfile.TemporaryDirectory() as folder:
         try:
-            game_id, channel = new_game(folder, seed, factions)
+            game_id, channel = new_game(folder, seed, factions, options)
             result["end"] = asyncio.run(play(game_id, channel, ai_seats, rng))
             result["round"] = GamestateHelper(None, game_id).gamestate.get("roundNum")
         except Exception:
@@ -140,15 +146,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--games", type=int, default=1)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--ai", type=int, default=1, choices=range(1, 5))
+    parser.add_argument("--ai", type=int, default=1, choices=range(1, 7))
+    parser.add_argument("--players", type=int, default=4, choices=range(2, 7))
+    parser.add_argument("--options", default="", help="as parity's, comma-separated, or random")
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 17))
     args = parser.parse_args()
-    jobs = [(seed, args.ai) for seed in range(args.seed, args.seed + args.games)]
+    jobs = [(seed, args.ai, args.players, set(filter(None, args.options.split(","))))
+            for seed in range(args.seed, args.seed + args.games)]
     results = []
     with multiprocessing.Pool(args.jobs, maxtasksperchild=1) as pool:
         for r in pool.imap_unordered(one, jobs):
             results.append(r)
-            print(r["seed"], r["factions"], "ai", r["ai"], "round", r.get("round"), f"{r['seconds']}s",
+            print(r["seed"], r["factions"], r["options"], "ai", r["ai"], "round", r.get("round"), f"{r['seconds']}s",
                   r["end"][:900], flush=True)
             if r.get("last"):
                 print("   last:", r["last"], flush=True)
