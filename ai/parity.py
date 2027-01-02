@@ -395,23 +395,28 @@ class Game:
             and u["sector_id"] in (997, 998))
         return bridge.SHIP_ABBREVIATIONS[unit["type"]]
 
-    def full_action(self):
+    def pick(self, actions, context, done):
+        """The next C++ action of the chain; `done` counts those that did something."""
+        seat = context["seat"]
+        player = PlayerHelper(str(seat + 1), self.table.gamestate()["players"][str(seat + 1)])
+        action, name = self.scripted(actions) if self.script else choose(actions, self.allowed, self.rng)
+        if not self.script and (passing := next((a for a in actions if a[1] == "PASS"), None)):
+            # Random players would go bankrupt in round one: pass while there is still money for upkeep.
+            if player.stats["money"] + player.money_income() - player.upkeepCosts() < 3 and self.rng.random() < 0.9:
+                action, name = passing
+        return action, name
+
+    def full_action(self, context=None, done=0):
         legal = self.engine.ask("legal")
-        seat = legal["player"]
-        context = {"seat": seat}
-        done = 0
+        seat = context["seat"] if context else legal["player"]
+        context = context or {"seat": seat}
         while True:
             # the bot offers no way to finish an Action before its first activation (Influence aside)
             actions = [a for a in legal["actions"]
                        if done or not a[1].endswith("_STOP") or a[1] == "INFLUENCE_STOP"]
             if context.get("verb") and not done:  # trading away the price would strand the Action
                 actions = [a for a in actions if not a[1].startswith("TRADE_")]
-            player = PlayerHelper(str(seat + 1), self.table.gamestate()["players"][str(seat + 1)])
-            action, name = self.scripted(actions) if self.script else choose(actions, self.allowed, self.rng)
-            if not self.script and (passing := next((a for a in actions if a[1] == "PASS"), None)):
-                # Random players would go bankrupt in round one: pass while there is still money for upkeep.
-                if player.stats["money"] + player.money_income() - player.upkeepCosts() < 3 and self.rng.random() < 0.9:
-                    action, name = passing
+            action, name = self.pick(actions, context, done)
             verbs = ("RESEARCH", "BUILD", "UPGRADE", "INFLUENCE", "EXPLORE", "MOVE")
             done += not name.startswith(("REACTION_", "TRADE_", "COLONY_", "DIPLOMACY_", "MINOR_", "PULSAR_",
                                          "BLACK_HOLE")) and name not in verbs
@@ -493,6 +498,10 @@ class Game:
         if after["move_state"]["active_unit_idx"] != unit or after["current_player"] != context["seat"]:
             self.finish_move(after, context)
 
+    def select_tile(self):
+        """Which of Draco's two drawn tiles to keep."""
+        return self.rng.randrange(2)
+
     def check_blueprints(self, seat):
         """Upgrades show at once, so compare them before the Action ends."""
         ships = lambda state: bridge.view(state)["players"][f"seat{seat + 1}"]
@@ -534,7 +543,7 @@ class Game:
             draw = f"EXPLORE_DRAW_SECTOR_{sector}"
             self.apply(self.named_action(draw), draw)
         if len(sectors) == 2:
-            chosen = self.rng.randrange(2)
+            chosen = self.select_tile()
             sector = sectors[chosen]
             self.table.press(f"exploreTile_{position}_{sector}_{sectors[1 - chosen]}", seat)
             pick = f"EXPLORE_SELECT_TILE_{chosen}"

@@ -1,13 +1,16 @@
 import asyncio
+import logging
 import discord
 from Buttons.Influence import InfluenceButtons
 from Buttons.Turn import TurnButtons
 from discord.ext import commands
 from discord import app_commands
 from helpers.CombatHelper import Combat
+from helpers.GameLock import game_lock
 from helpers.GamestateHelper import GamestateHelper
 from helpers.DrawHelper import DrawHelper
 from helpers.PlayerHelper import PlayerHelper
+from listeners.ButtonListener import wake_ai_seats
 
 
 class GameCommands(commands.GroupCog, name="game"):
@@ -89,6 +92,38 @@ class GameCommands(commands.GroupCog, name="game"):
                      app_commands.Choice(name="Pink", value="pink"),
                      app_commands.Choice(name="Brown", value="brown"),
                      app_commands.Choice(name="White", value="white")]
+
+    @app_commands.command(name="add_ai", description="Let the AI play this colour's seat")
+    @app_commands.choices(color=color_choices)
+    async def add_ai(self, interaction: discord.Interaction, color: app_commands.Choice[str]):
+        await self.set_ai(interaction, color.value, True)
+
+    @app_commands.command(name="remove_ai", description="Take this colour's seat back from the AI")
+    @app_commands.choices(color=color_choices)
+    async def remove_ai(self, interaction: discord.Interaction, color: app_commands.Choice[str]):
+        await self.set_ai(interaction, color.value, False)
+
+    async def set_ai(self, interaction: discord.Interaction, color: str, playing: bool):
+        await interaction.response.defer(thinking=True)
+        async with game_lock(interaction.channel.name.split("-")[0]):
+            game = GamestateHelper(interaction.channel)
+            seat_id = game.get_player_from_color(color)
+            if seat_id not in game.gamestate["players"]:
+                await interaction.followup.send(f"Nobody plays {color} in this game.")
+                return
+            try:
+                from ai import seat  # needs the engine, so only games that ask for it
+                reason = seat.add(game, seat_id) if playing else seat.remove(game, seat_id)
+            except Exception as error:
+                logging.exception("AI seat command failed")
+                reason = f"{type(error).__name__}: {str(error)[:300]}"
+        if reason:
+            await interaction.followup.send(f"The AI cannot take the {color} seat: {reason}")
+            return
+        name = game.gamestate["players"][seat_id]["player_name"]
+        await interaction.followup.send(f"The AI now plays {name}'s {color} seat." if playing
+                                        else f"{name} plays the {color} seat again.")
+        await wake_ai_seats(interaction.channel, interaction.guild, self.bot)
 
     @app_commands.command(name="upkeep")
     async def upkeep(self, interaction: discord.Interaction):

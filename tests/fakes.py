@@ -91,6 +91,14 @@ class FakeChannel:
     async def edit(self, **kwargs):
         self.edited = kwargs
 
+    async def history(self, limit=100):
+        """Newest first, each message carrying the buttons it shows now, as Discord's history does."""
+        for (_content, kwargs), message in list(zip(self.sent, self.messages))[::-1][:limit]:
+            if message.id not in self.deleted:
+                view = getattr(message, "edited", {}).get("view", kwargs.get("view"))
+                message.view, message.components = view, [view] if view is not None else []
+                yield message
+
     def message_with(self, custom_id):
         """The latest message carrying this button, as Discord hands it to the press."""
         for (_content, kwargs), message in zip(reversed(self.sent), reversed(self.messages)):

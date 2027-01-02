@@ -24,6 +24,7 @@ from Buttons.Turn import TurnButtons
 from Buttons.Upgrade import UpgradeButtons
 from helpers import FactionData
 from helpers.CombatHelper import Combat
+from helpers.GameIds import list_active_game_ids
 from helpers.GameLock import game_lock
 from helpers.Turtugan import Carapace
 from helpers.GamestateHelper import GamestateHelper
@@ -61,9 +62,38 @@ async def acknowledge(interaction):
             raise
 
 
+async def wake_ai_seats(channel, guild, client=None):
+    """Let an AI seat act after anything changed. ai/ and the engine load only for games that have one."""
+    game = GamestateHelper(channel)
+    if not game.gamestate.get("ai_seats") or game.gamestate.get("ai_stopped"):
+        return
+    try:
+        from ai import seat
+    except Exception as error:
+        logging.exception("the AI seat cannot load")
+        async with game_lock(game.game_id):
+            game = GamestateHelper(channel)
+            game.gamestate["ai_stopped"] = str(error)
+            game.update()
+        await channel.send("**The AI seat cannot run** (its engine is not available on this bot). A human can take"
+                           f" the seat over: `/game remove_ai`.\nReason: {type(error).__name__}: {str(error)[:300]}")
+        return
+    seat.wake(channel, guild, client)
+
+
 class ButtonListener(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Resume AI seats after a restart."""
+        for game_id in list_active_game_ids():
+            if not GamestateHelper(None, game_id).gamestate.get("ai_seats"):
+                continue
+            for guild in self.bot.guilds:
+                if channel := discord.utils.get(guild.channels, name=f"{game_id}-actions"):
+                    await wake_ai_seats(channel, guild, self.bot)
 
     @commands.Cog.listener()
     async def on_interaction(self, interaction: discord.Interaction):
@@ -93,6 +123,7 @@ class ButtonListener(commands.Cog):
                 # read-modify-write of the save file.
                 async with game_lock(interaction.channel.name.split("-")[0]):
                     await self.resolveButton(interaction)
+                await wake_ai_seats(interaction.channel, interaction.guild, interaction.client)
 
                 if button_log_channel is not None and isinstance(button_log_channel, discord.TextChannel):
                     end_time = time.perf_counter()
