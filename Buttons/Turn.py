@@ -77,41 +77,46 @@ class TurnButtons:
             # Avoid a double backup by deleting the message first and doing nothing if it was already deleted
 
     @staticmethod
+    async def handOverTurn(nextPlayer, lastColor, game: GamestateHelper, interaction: discord.Interaction):
+        """Start the next turn (True) or close the action phase (False); None if the battles could not start."""
+        from helpers.CombatHelper import Combat
+        if nextPlayer is not None and not game.is_everyone_passed():
+            TurnButtons.startNewTurn(nextPlayer, game)
+            view = TurnButtons.getStartTurnButtons(game, nextPlayer, lastColor)
+            game.updatePingTime()
+            await interaction.channel.send("## " + game.getPlayerEmoji(nextPlayer) + " started their turn")
+            await interaction.channel.send(f"{nextPlayer['player_name']} use buttons to do your turn"
+                                           + game.displayPlayerStats(nextPlayer), view=view)
+            return True
+        role = discord.utils.get(interaction.guild.roles, name=game.game_id)
+        msg = f"{role.mention}, all players have passed, you may use this button to start the next round"
+        if any([len(Combat.findTilesInConflict(game)) > 0,
+                len(Combat.findUnownedTilesToTakeOver(game)) > 0,
+                len(Combat.findTilesInContention(game)) > 0]):
+            if not await Combat.startCombatThreads(game, interaction):
+                return None
+            msg += " after all battles are resolved"
+        await interaction.channel.send(msg + ".", view=TurnButtons.endOfRoundButtons(game))
+        return False
+
+    @staticmethod
     async def endTurn(player, game: GamestateHelper, interaction: discord.Interaction):
         if await HiveButtons.blockPendingLocks(game, interaction, player):
             return
-        if player["color"] not in game.gamestate.get("activePlayerColor", []):
+        if player.get("eliminated") or player["color"] not in game.gamestate.get("activePlayerColor", []):
             try:
                 await interaction.message.delete()
             except discord.NotFound:
                 pass
             await interaction.followup.send("That turn has already ended.", ephemeral=True)
             return
-        from helpers.CombatHelper import Combat
         from Buttons.Influence import InfluenceButtons
         await InfluenceButtons.declinePendingInfluence(game, player, interaction)
         nextPlayer = game.get_next_player(player)
         await game.updateNamesAndOutRimTiles(interaction)
         game.initilizeKey("20MinReminder")
-        if nextPlayer is not None and not game.is_everyone_passed():
-            TurnButtons.startNewTurn(nextPlayer, game)
-            view = TurnButtons.getStartTurnButtons(game, nextPlayer, player["color"])
-            game.updatePingTime()
-            await interaction.channel.send("## " + game.getPlayerEmoji(nextPlayer) + " started their turn")
-            await interaction.channel.send(f"{nextPlayer['player_name']} use buttons to do your turn"
-                                           + game.displayPlayerStats(nextPlayer), view=view)
-        else:
-            view = View()
-            role = discord.utils.get(interaction.guild.roles, name=game.game_id)
-            msg = f"{role.mention}, all players have passed, you may use this button to start the next round"
-            if any([len(Combat.findTilesInConflict(game)) > 0,
-                    len(Combat.findUnownedTilesToTakeOver(game)) > 0,
-                    len(Combat.findTilesInContention(game)) > 0]):
-                if not await Combat.startCombatThreads(game, interaction):
-                    return
-                msg += " after all battles are resolved"
-            view = TurnButtons.endOfRoundButtons(game)
-            asyncio.create_task(interaction.channel.send(msg + ".", view=view))
+        if await TurnButtons.handOverTurn(nextPlayer, player["color"], game, interaction) is None:
+            return
         userN = interaction.user.display_name
         if "username" in player:
             userN =player['username']
@@ -150,9 +155,11 @@ class TurnButtons:
     @staticmethod
     async def passForRound(player, game: GamestateHelper, interaction: discord.Interaction,
                            player_helper: PlayerHelper):
+        if player.get("eliminated"):
+            await interaction.followup.send("You have been eliminated.", ephemeral=True)
+            return
         if await HiveButtons.blockPendingLocks(game, interaction, player):
             return
-        from helpers.CombatHelper import Combat
         player_helper.stats["allianceLeaveClosed"] = True
         game.update_player(player_helper)
         # Alliance FAQ: Act of Aggression against a former Ally counts at the end of
@@ -184,28 +191,9 @@ class TurnButtons:
         game.update_player(player_helper)
         nextPlayer = game.get_next_player(player)
         game.addToPassOrder(player["player_name"])
-        sendPermaPassButton = False
-        if nextPlayer is not None and not game.is_everyone_passed():
-            TurnButtons.startNewTurn(nextPlayer, game)
-            view = TurnButtons.getStartTurnButtons(game, nextPlayer, player["color"])
-            game.updatePingTime()
-            await interaction.channel.send("## " + game.getPlayerEmoji(nextPlayer) + " started their turn")
-            await interaction.channel.send(nextPlayer["player_name"] + " use buttons to do your turn"
-                                           + game.displayPlayerStats(nextPlayer), view=view)
-            sendPermaPassButton = True
-            
-        else:
-            view = View()
-            role = discord.utils.get(interaction.guild.roles, name=game.game_id)
-            msg = f"{role.mention}, all players have passed, you may use this button to start the next round"
-            if any([len(Combat.findTilesInConflict(game)) > 0,
-                    len(Combat.findUnownedTilesToTakeOver(game)) > 0,
-                    len(Combat.findTilesInContention(game)) > 0]):
-                if not await Combat.startCombatThreads(game, interaction):
-                    return
-                msg += " after all battles are resolved"
-            view = TurnButtons.endOfRoundButtons(game)
-            await interaction.channel.send(msg + ".", view=view)
+        sendPermaPassButton = await TurnButtons.handOverTurn(nextPlayer, player["color"], game, interaction)
+        if sendPermaPassButton is None:
+            return
         await game.updateNamesAndOutRimTiles(interaction)  # fills in 'username' for old saves
         msg2 = f"{player['username']} Passed"
         await interaction.message.delete()

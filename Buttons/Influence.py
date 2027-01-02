@@ -435,6 +435,7 @@ class InfluenceButtons:
     @staticmethod
     async def eliminatePlayer(game: GamestateHelper, player, interaction: discord.Interaction,
                                     player_helper: PlayerHelper, delete:bool):
+        round_open = not game.is_everyone_passed()
         player_helper.setEliminated(True)
         had_first_player = player.get("firstPlayer")
         player_helper.setFirstPlayer(False)
@@ -448,6 +449,7 @@ class InfluenceButtons:
             await interaction.message.delete()
         player_name = player["player_name"]
         player_color = player["color"]
+        next_player = game.get_next_player(player)  # while the turn order still holds the leaver
         for tile in game.gamestate["board"]:
             if "back" in game.gamestate["board"][tile]["sector"] or "owner" not in game.gamestate["board"][tile]:
                 continue
@@ -483,6 +485,9 @@ class InfluenceButtons:
         for pos in InfluenceButtons.pendingInfluence(game, player):
             InfluenceButtons.declineOffer(game, player, pos)
         game.update()
+        # nobody else can end a leaver's turn, and a reaction turn closes with the last player still in the round
+        if round_open and (game.is_everyone_passed() or game.gamestate.get("activePlayerColor") == [player_color]):
+            await TurnButtons.handOverTurn(next_player, player_color, game, interaction)
 
 
     @staticmethod

@@ -1,4 +1,6 @@
 """Cubes on later planets, losing the last ship, and a Supernova under an empty Orbital."""
+import pytest
+
 from helpers.PlayerHelper import PlayerHelper
 from Buttons.Influence import InfluenceButtons
 from tests.fakes import FakeInteraction, offered_ids, reload
@@ -56,3 +58,22 @@ def test_a_supernova_can_explode_under_an_orbital_without_a_cube(start_game):
     tile.pop("orbital_pop", None)
     game.update()
     reload(game).destroy_ship("blue-orb", "102", "supernova")
+
+
+@pytest.mark.parametrize("active, passed, expected", [
+    ("red", (), "use buttons to do your turn"),  # the leaver's own turn goes on to the next player
+    ("blue", ("blue",), "all players have passed"),  # the last one still in the round leaves
+])
+def test_elimination_moves_the_game_on(start_game, run, active, passed, expected):
+    game, channel = start_game()
+    for seat in ("1", "2"):
+        player = game.get_player(int(seat))
+        player["passed"] = player["color"] in passed
+    game.gamestate["activePlayerColor"] = [active]
+    game.update()
+    player = game.get_player(2)
+    run(InfluenceButtons.eliminatePlayer(game, player, FakeInteraction(channel, role_names=["aeb1"]),
+                                         PlayerHelper("2", player), False))
+    assert expected in channel.sent[-1][0]
+    assert reload(game).gamestate["activePlayerColor"] == ["blue"]
+    assert reload(game).get_player(2)["eliminated"]
