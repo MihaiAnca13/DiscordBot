@@ -872,6 +872,32 @@ def test_salvagers_waits_for_the_combat_phase_to_finish(make_game, run):
     assert "FCIDblue_buildIn_101_salvage" in _all_offered_ids(channel)
 
 
+def test_salvagers_names_another_players_unclaimed_nebula_discovery(make_game, run):
+    game = make_game({
+        "player_count": 2,
+        "players": {"1": _dwarf(owned_tiles=["309"], salvagersSectors=["309"], passed=True),
+                    "2": player_stats("heg", color="yellow", passed=True)},
+        "board": {
+            "201": {"owner": "yellow", "sector": "276", "player_ships": []},
+            "207": {"owner": "blue", "sector": "275", "player_ships": []},
+            "309": {"owner": "blue", "sector": "308", "player_ships": []},
+            "302b": {"owner": 0, "sector": "395", "type": "nebula", "nebula_parent": "302",
+                     "nebula_internal": ["302", "302c"], "disctile": 1, "player_ships": ["yellow-int"]},
+        },
+    })
+    channel = FakeChannel()
+    interaction = FakeInteraction(channel)
+    run(DwarvesButtons.startSalvagers(game, game.get_player(1), interaction))
+    message = interaction.followup.sent[-1][0]
+    assert f"{game.get_player(2)['player_name']} must claim the Discovery Tile in 302-B" in message
+    assert not _all_offered_ids(channel)
+    assert game.get_player(1)["salvagersSectors"] == ["309"]
+
+    game.gamestate["board"]["302b"]["disctile"] = 0
+    run(DwarvesButtons.startSalvagers(game, game.get_player(1), FakeInteraction(channel)))
+    assert "FCIDblue_buildIn_309_salvage" in _all_offered_ids(channel)
+
+
 def test_salvagers_orbital_pop_offer_is_bound_to_sector_round_and_message(make_game, run):
     game = make_game({
         "player_count": 1,

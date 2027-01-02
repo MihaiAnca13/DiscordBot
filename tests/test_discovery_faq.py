@@ -268,6 +268,41 @@ def test_upkeep_reoffers_an_unclaimed_tile_after_its_offer_was_lost(make_game, r
     assert _explore_offer("blue") in buttons(new_channel)
 
 
+@pytest.mark.parametrize("finish", ["passForRound", "endTurn"])
+def test_last_turn_offers_nebula_discovery_before_dwarf_bonus_build(start_game, press, finish):
+    game, channel = start_game(factions=["dwa", "heg"])
+    game.add_tile("302", 0, "395")
+    game.add_tile("309", 0, "308", "blue")
+    game.gamestate["board"]["302b"]["player_ships"] = ["red-int"]
+    game.gamestate["roundNum"] = 2
+    game.gamestate["discTiles"] = ["som"]
+    game.get_player(1)["salvagersSectors"] = ["309"]
+    game.update()
+
+    press(channel, 1, "FCIDblue_passForRound")
+    claim = "FCIDred_exploreDiscoveryTile_302b_deleteMsg"
+    assert channel.message_with(claim) is None
+    if finish == "endTurn":
+        state = reload(game)
+        state.get_player(2)["passed"] = True
+        state.update()
+    press(channel, 2, f"FCIDred_{finish}")
+
+    assert channel.message_with(claim) is not None
+    state = reload(game)
+    assert state.gamestate["roundNum"] == 2
+    assert state.gamestate["board"]["302b"]["disctile"] == 1
+    assert not any("start the next round" in str(message) for message, _ in channel.sent)
+
+    blocked = press(channel, 1, "dwarvesSalvagers")
+    assert "must claim the Discovery Tile in 302-B" in blocked.followup.sent[-1][0]
+    press(channel, 2, claim)
+    press(channel, 2, "FCIDred_keepDiscForPoints_302b")
+    press(channel, 1, "dwarvesSalvagers")
+    assert "FCIDblue_buildIn_309_salvage" in buttons(channel)
+    assert reload(game).gamestate["roundNum"] == 2
+
+
 @pytest.mark.parametrize("offer", ["anl", "anl_grid", "plc"])
 def test_stale_discovery_offer_clears_when_all_trays_fill(start_game, press, offer):
     game, channel = start_game()

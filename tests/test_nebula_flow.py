@@ -71,12 +71,13 @@ def test_nebula_move_combat_and_discovery(start_game, press, no_random):
 
     # end of the Combat Phase: only the lone ship owner in a Discovery Subsector is offered it
     press(ch, P1, "readyForUpkeep")
-    press(ch, P2, "readyForUpkeep")
+    assert ch.message_with("FCIDred_exploreDiscoveryTile_202b_deleteMsg") is None
     n = len(ch.sent)
-    press(ch, P1, "runUpkeep")
+    press(ch, P2, "readyForUpkeep")
     claims = [c.custom_id for _, kw in ch.sent[n:] for c in getattr(kw.get("view"), "children", [])
               if "exploreDiscoveryTile" in c.custom_id]
     assert claims == ["FCIDred_exploreDiscoveryTile_202b_deleteMsg"]
+    assert reload(game).gamestate["roundNum"] == 1
     press(ch, P2, claims[0])
     board = reload(game).gamestate["board"]
     assert board["202b"]["disctile"] == 0

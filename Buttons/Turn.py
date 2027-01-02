@@ -108,13 +108,15 @@ class TurnButtons:
         else:
             view = View()
             role = discord.utils.get(interaction.guild.roles, name=game.game_id)
-            msg = f"{role.mention}, all players have passed, you may use this button to start the next round"
+            msg = (f"{role.mention}, all players have passed. Resolve the Combat Phase and any"
+                   " end-of-round abilities before running upkeep")
             if any([len(Combat.findTilesInConflict(game)) > 0,
                     len(Combat.findUnownedTilesToTakeOver(game)) > 0,
                     len(Combat.findTilesInContention(game)) > 0]):
                 if not await Combat.startCombatThreads(game, interaction):
                     return
-                msg += " after all battles are resolved"
+            else:
+                await Combat.settleDiscoveryTiles(game, interaction.channel)
             view = TurnButtons.endOfRoundButtons(game)
             asyncio.create_task(interaction.channel.send(msg + ".", view=view))
         userN = interaction.user.display_name
@@ -210,13 +212,15 @@ class TurnButtons:
         else:
             view = View()
             role = discord.utils.get(interaction.guild.roles, name=game.game_id)
-            msg = f"{role.mention}, all players have passed, you may use this button to start the next round"
+            msg = (f"{role.mention}, all players have passed. Resolve the Combat Phase and any"
+                   " end-of-round abilities before running upkeep")
             if any([len(Combat.findTilesInConflict(game)) > 0,
                     len(Combat.findUnownedTilesToTakeOver(game)) > 0,
                     len(Combat.findTilesInContention(game)) > 0]):
                 if not await Combat.startCombatThreads(game, interaction):
                     return
-                msg += " after all battles are resolved"
+            else:
+                await Combat.settleDiscoveryTiles(game, interaction.channel)
             view = TurnButtons.endOfRoundButtons(game)
             await interaction.channel.send(msg + ".", view=view)
         await game.updateNamesAndOutRimTiles(interaction)  # fills in 'username' for old saves
@@ -286,6 +290,7 @@ class TurnButtons:
     async def readyForUpkeep(game: GamestateHelper, player, interaction: discord.Interaction, p1: PlayerHelper):
         if await HiveButtons.blockPendingLocks(game, interaction, player):
             return
+        from helpers.CombatHelper import Combat
         from Buttons.Influence import InfluenceButtons
         color = player["color"]
         pending = InfluenceButtons.pendingInfluence(game, player)
@@ -311,9 +316,11 @@ class TurnButtons:
                 msg += p2["player_name"]+"\n"
             await interaction.channel.send(msg)
         else:
+            if not Combat.findTilesInConflict(game):
+                await Combat.settleDiscoveryTiles(game, interaction.channel)
             view = View()
             view.add_item(Button(label="Run Upkeep", style=discord.ButtonStyle.blurple, custom_id="runUpkeep"))
-            msg += " Everyone is now ready for upkeep, please press the button"
+            msg += " Resolve any Discovery Tiles and end-of-round abilities before running upkeep."
             await interaction.channel.send(msg, view=view)
 
     @staticmethod

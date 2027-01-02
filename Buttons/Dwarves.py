@@ -2,7 +2,7 @@ import discord
 from discord.ui import View, Button
 
 from helpers import FactionData
-from helpers.Dwarves import combat_phase_over, salvagers_sectors
+from helpers.Dwarves import combat_phase_blockers, combat_phase_over, salvagers_sectors
 from helpers.GamestateHelper import GamestateHelper
 
 
@@ -12,10 +12,11 @@ class DwarvesButtons:
         if not FactionData.has(player, "salvagers_and_miners"):
             await interaction.followup.send("Only the Dwarves can use Salvagers and Miners.", ephemeral=True)
             return
-        if not combat_phase_over(game):
+        blockers = combat_phase_blockers(game)
+        if blockers:
             await interaction.followup.send(
-                "Salvagers and Miners: wait until the Combat Phase is finished (resolve battles, combat"
-                " influence/Steal/Discovery/reputation answers and press Ready for Upkeep when prompted).",
+                "Salvagers and Miners: wait until the Combat Phase is finished. "
+                "Finish these steps, then try again:\n" + "\n".join(blockers),
                 ephemeral=True)
             return
         sectors = salvagers_sectors(game, player)

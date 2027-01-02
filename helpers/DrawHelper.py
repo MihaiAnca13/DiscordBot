@@ -15,6 +15,13 @@ from helpers.ShipHelper import PlayerShip, ship_damage_slots
 
 _properties_cache = {}
 
+with open("data/sectors.json") as f:
+    HOME_UNIT_LAYOUTS = {
+        sector: {key: tile[key] for key in ("int_snap", "cru_snap", "drd_snap", "sb_snap",
+                                          "mon_snap", "orb_snap", "ai_snap")}
+        for sector, tile in json.load(f).items() if tile.get("type") == "home"
+    }
+
 BLUEPRINT_COORDS = {
     "interceptor": [(78, 39), (20, 87), (78, 97), (136, 87), (148, 39)],
     "cruiser": [(215, 58), (271, 44), (328, 58), (215, 116), (271, 102), (328, 116), (388, 10)],
@@ -304,7 +311,8 @@ class DrawHelper:
             numberless = False
         if os.path.exists(filepath):
             tile_image = self.use_image(filepath)
-            tile = self.gamestate["board"][position]
+            # Existing saves keep the anchors they had when the home was placed.
+            tile = {**self.gamestate["board"][position], **HOME_UNIT_LAYOUTS.get(str(sector), {})}
             rotation = (int(tile["orientation"])+additionalRot+360)%360
 
             if position.isdigit() and int(position) // 100 == 2 and int(position) % 2 == 1 and self.gamestate["player_count"] < 7:

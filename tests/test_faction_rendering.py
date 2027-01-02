@@ -304,6 +304,23 @@ def test_wraith_soul_counter_draws_the_accumulated_number(start_game, monkeypatc
 
 
 @pytest.mark.render
+def test_saved_home_uses_current_unit_layout(start_game):
+    game, _ = start_game(factions=["heg", "eri"])
+    tile = game.gamestate["board"]["201"]
+    colour = game.get_player(1)["color"]
+    kinds = ("int", "cru", "drd", "sb", "mon", "orb")
+    tile["player_ships"] = [f"{colour}-{kind}" for kind in kinds]
+    tile["orbital_pop"] = [1]
+    drawing = DrawHelper(game.gamestate)
+    expected = drawing.board_tile_image("201").tobytes()
+
+    for kind in kinds:
+        tile[f"{kind}_snap"] = [0, 0]
+    assert drawing.board_tile_image("201").tobytes() == expected
+    assert tile["orb_snap"] == [0, 0]
+
+
+@pytest.mark.render
 def test_damage_markers_follow_individual_ships(start_game):
     game, _ = start_game(factions=["vor", "eri"])
     game.gamestate["board"]["201"]["player_ships"] = ["blue-cru", "blue-cru"]

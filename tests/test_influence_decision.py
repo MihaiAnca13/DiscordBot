@@ -46,7 +46,7 @@ def test_ready_for_upkeep_waits_for_the_influence_decision(start_game, press, mo
     assert prompt.id in thread.deleted
 
     press(ch, P1, "readyForUpkeep")
-    assert "Everyone is now ready for upkeep" in ch.sent[-1][0]
+    assert "Resolve any Discovery Tiles and end-of-round abilities before running upkeep" in ch.sent[-1][0]
     assert "runUpkeep" in buttons(ch)
 
 
