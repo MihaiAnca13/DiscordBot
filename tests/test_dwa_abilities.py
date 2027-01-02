@@ -11,8 +11,9 @@ from Buttons.Move import MoveButtons
 from Buttons.Research import ResearchButtons
 from Buttons.Turn import TurnButtons
 from Buttons.Upgrade import UpgradeButtons
-from helpers import FactionData
+from helpers import FactionData, Hive
 from helpers.CombatHelper import Combat
+from helpers.Dwarves import salvagers_sectors
 from helpers.PlayerHelper import PlayerHelper
 from helpers.ShipHelper import PlayerShip
 from tests.fakes import (FACTIONS, FakeChannel, FakeGame, FakeInteraction,
@@ -850,7 +851,7 @@ def test_carrier_stops_the_dread_before_an_opponent_sector(make_game):
     assert MoveButtons.getShipDestinations(hyd_game, hyd_game.get_player(1), "101", "dreadnought") == {"102", "103"}
 
 
-def test_salvagers_waits_for_the_combat_phase_to_finish(make_game, run):
+def test_salvagers_waits_for_everyone_to_pass(make_game, run):
     game = make_game({
         "player_count": 1,
         "players": {"1": _dwarf(owned_tiles=["101"], salvagersSectors=["101"], passed=False)},
@@ -862,7 +863,7 @@ def test_salvagers_waits_for_the_combat_phase_to_finish(make_game, run):
     channel = FakeChannel()
     run_inter = FakeInteraction(channel)
     run(DwarvesButtons.startSalvagers(game, game.get_player(1), run_inter))
-    assert any("wait until the Combat Phase is finished" in str(content) for content, _ in run_inter.followup.sent)
+    assert any("requires everyone to have passed" in str(content) for content, _ in run_inter.followup.sent)
     assert not any("_buildIn_" in cid for cid in _all_offered_ids(channel))
 
     state = reload(game)
@@ -872,30 +873,67 @@ def test_salvagers_waits_for_the_combat_phase_to_finish(make_game, run):
     assert "FCIDblue_buildIn_101_salvage" in _all_offered_ids(channel)
 
 
-def test_salvagers_names_another_players_unclaimed_nebula_discovery(make_game, run):
+@pytest.mark.parametrize("pending", ["claim", "resolution", "choice", "influence", "steal", "reputation", "ready"])
+def test_salvagers_and_harvest_allow_other_end_of_combat_choices(make_game, run, pending):
     game = make_game({
-        "player_count": 2,
+        "player_count": 3,
         "players": {"1": _dwarf(owned_tiles=["309"], salvagersSectors=["309"], passed=True),
-                    "2": player_stats("heg", color="yellow", passed=True)},
+                    "2": player_stats("heg", color="yellow", passed=True),
+                    "3": player_stats("hiv", color="green", passed=True)},
         "board": {
             "201": {"owner": "yellow", "sector": "276", "player_ships": []},
+            "203": {"owner": "green", "sector": "239", "player_ships": ["green-sb"]},
             "207": {"owner": "blue", "sector": "275", "player_ships": []},
             "309": {"owner": "blue", "sector": "308", "player_ships": []},
             "302b": {"owner": 0, "sector": "395", "type": "nebula", "nebula_parent": "302",
-                     "nebula_internal": ["302", "302c"], "disctile": 1, "player_ships": ["yellow-int"]},
+                     "nebula_internal": ["302", "302c"], "disctile": 0, "player_ships": ["yellow-int"]},
         },
     })
+    if pending == "claim":
+        game.gamestate["board"]["302b"]["disctile"] = 1
+    else:
+        key, value = {
+            "resolution": ("pendingDiscoveryResolutions", {"302b": "yellow"}),
+            "choice": ("pendingDiscChoices", {"302b": ["som", "jud"]}),
+            "influence": ("influenceOffers", {"309": {"colors": ["blue"]}}),
+            "steal": ("stealOffers", {"309-yellow": {"color": "yellow"}}),
+            "reputation": ("reputationOffers", {"308-1-yellow": {"answered": False}}),
+            "ready": ("peopleToCheckWith", ["yellow"]),
+        }[pending]
+        game.gamestate[key] = value
     channel = FakeChannel()
     interaction = FakeInteraction(channel)
     run(DwarvesButtons.startSalvagers(game, game.get_player(1), interaction))
-    message = interaction.followup.sent[-1][0]
-    assert f"{game.get_player(2)['player_name']} must claim the Discovery Tile in 302-B" in message
-    assert not _all_offered_ids(channel)
+    assert "FCIDblue_buildIn_309_salvage" in _all_offered_ids(channel)
+    assert not interaction.followup.sent
+    assert Hive.harvest_sectors(game, game.get_player(3)) == ["203"]
     assert game.get_player(1)["salvagersSectors"] == ["309"]
 
-    game.gamestate["board"]["302b"]["disctile"] = 0
+
+@pytest.mark.parametrize("phase", ["actions", "battle", "bombing"])
+def test_salvagers_and_harvest_reject_unfinished_combat_and_stale_menus(start_game, run, phase):
+    game, channel = start_game(factions=["dwa", "hiv"])
+    game.add_tile("309", 0, "308", "blue")
+    game.get_player(1)["salvagersSectors"] = ["309"]
+    for player in game.gamestate["players"].values():
+        player["passed"] = True
     run(DwarvesButtons.startSalvagers(game, game.get_player(1), FakeInteraction(channel)))
-    assert "FCIDblue_buildIn_309_salvage" in _all_offered_ids(channel)
+    assert channel.message_with("FCIDblue_buildIn_309_salvage") is not None
+    assert Hive.harvest_sectors(game, game.get_player(2)) == ["203"]
+
+    if phase == "actions":
+        game.get_player(1)["passed"] = False
+    else:
+        game.add_tile("101", 0, "101")
+        tile = game.gamestate["board"]["101"]
+        tile["player_ships"] = ["blue-int", "red-int"] if phase == "battle" else ["red-int"]
+        tile["owner"] = 0 if phase == "battle" else "blue"
+        tile["money_pop"] = [1]
+    assert salvagers_sectors(game, game.get_player(1)) == []
+    assert Hive.harvest_sectors(game, game.get_player(2)) == []
+    interaction = FakeInteraction(channel)
+    run(BuildButtons.buildIn(game, game.get_player(1), interaction, "buildIn_309_salvage"))
+    assert "That sector can no longer use Salvagers and Miners" in channel.sent[-1][0]
 
 
 def test_salvagers_orbital_pop_offer_is_bound_to_sector_round_and_message(make_game, run):

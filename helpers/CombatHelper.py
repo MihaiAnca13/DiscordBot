@@ -166,6 +166,12 @@ class Combat:
         return sorted_tiles
 
     @staticmethod
+    def canUsePostCombatAbilities(game: GamestateHelper):
+        """Harvest and Salvagers become available once turns, battles and bombing are finished."""
+        return (game.is_everyone_passed() and not Combat.findTilesInConflict(game)
+                and not Combat.findTilesInContention(game))
+
+    @staticmethod
     def findUnownedTilesToTakeOver(game: GamestateHelper):
         tile_map = game.gamestate["board"]
         tiles = []

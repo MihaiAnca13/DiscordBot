@@ -294,8 +294,11 @@ def test_last_turn_offers_nebula_discovery_before_dwarf_bonus_build(start_game, 
     assert state.gamestate["board"]["302b"]["disctile"] == 1
     assert not any("start the next round" in str(message) for message, _ in channel.sent)
 
-    blocked = press(channel, 1, "dwarvesSalvagers")
-    assert "must claim the Discovery Tile in 302-B" in blocked.followup.sent[-1][0]
+    press(channel, 1, "dwarvesSalvagers")
+    assert "FCIDblue_buildIn_309_salvage" in buttons(channel)
+    press(channel, 1, "runUpkeep")
+    assert "Discovery tiles still have to be claimed or chosen" in channel.sent[-1][0]
+    assert reload(game).gamestate["roundNum"] == 2
     press(channel, 2, claim)
     press(channel, 2, "FCIDred_keepDiscForPoints_302b")
     press(channel, 1, "dwarvesSalvagers")

@@ -2,7 +2,7 @@ import discord
 from discord.ui import View, Button
 
 from helpers import FactionData
-from helpers.Dwarves import combat_phase_blockers, combat_phase_over, salvagers_sectors
+from helpers.Dwarves import is_combat_resolved, salvagers_sectors
 from helpers.GamestateHelper import GamestateHelper
 
 
@@ -12,11 +12,10 @@ class DwarvesButtons:
         if not FactionData.has(player, "salvagers_and_miners"):
             await interaction.followup.send("Only the Dwarves can use Salvagers and Miners.", ephemeral=True)
             return
-        blockers = combat_phase_blockers(game)
-        if blockers:
+        if not is_combat_resolved(game):
             await interaction.followup.send(
-                "Salvagers and Miners: wait until the Combat Phase is finished. "
-                "Finish these steps, then try again:\n" + "\n".join(blockers),
+                "Salvagers and Miners requires everyone to have passed and all battles and population"
+                " bombing to be resolved, just like the Hive's Harvest.",
                 ephemeral=True)
             return
         sectors = salvagers_sectors(game, player)
@@ -81,7 +80,7 @@ class DwarvesButtons:
                 or not offer or offer.get("tile") != tile
                 or offer.get("round") != game.gamestate.get("roundNum", 0)
                 or (interaction.message is not None and offer.get("message") != interaction.message.id)
-                or tile_state.get("owner") != player["color"] or not combat_phase_over(game)
+                or tile_state.get("owner") != player["color"] or not is_combat_resolved(game)
                 or f"{player['color']}-orb" not in tile_state.get("player_ships", [])
                 or (tile_state.get("orbital_pop") or [0])[0]
                 or player.get("colony_ships", 0) < 1 or player.get(f"{cube}_pop_cubes", 0) < 2):
