@@ -248,6 +248,8 @@ class DiscoveryTileButtons:
                 pending_task = await DiscoveryTileButtons.getFreeTech(
                     game, interaction, "spoof_" + cheapestTechs[0] + "_tile-" + tile, player)
         elif discTile_data[disc]["spawn"] != 0:
+            from helpers.CombatHelper import Combat
+            was_in_conflict = tile in [pos for _, pos in Combat.findTilesInConflict(game)]
             if discTile_data[disc]["spawn"] == "cruiser":
                 game.add_units([player["color"] + "-cru"], tile)
             if discTile_data[disc]["spawn"] == "orbital":
@@ -256,6 +258,10 @@ class DiscoveryTileButtons:
                 game.add_units([player["color"] + "-mon"], tile)
             if discTile_data[disc]["spawn"] == "warp":
                 game.add_warp(tile)
+            # All passed means the battles are already set: a ship placed now fights next round.
+            if game.is_everyone_passed() and not was_in_conflict:
+                game.gamestate["board"][tile]["noBattleRound"] = game.gamestate.get("roundNum", 1)
+                game.update()
             await interaction.channel.send(f"{player['player_name']} added a"
                                            f" {discTile_data[disc]['spawn']} to tile {tile}.")
             if discTile_data[disc]["material"] != 0:

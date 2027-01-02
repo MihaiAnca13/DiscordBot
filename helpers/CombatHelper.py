@@ -139,6 +139,8 @@ class Combat:
         tile_map = game.gamestate["board"]
         tiles = []
         for tile in tile_map:
+            if tile_map[tile].get("noBattleRound") == game.gamestate.get("roundNum", 1):
+                continue
             if len(Combat.findSidesInTile(game, tile)) > 1:
                 game.fixshipsOrder(tile)
                 # Don't start combat between draco and ancients
